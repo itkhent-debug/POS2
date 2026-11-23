@@ -3160,9 +3160,6 @@ export default function LedgerDashboard() {
 
       {/* Toasts */}
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
-
-      {/* Floating AI Assistant Chat Widget */}
-      <FloatingChatWidget />
     </div>
   );
 }
