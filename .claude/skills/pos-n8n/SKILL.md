@@ -23,7 +23,7 @@ The user pasted their n8n API key, Supabase DB password and Groq key in chat. Th
 |---|---|---|
 | POS Orders & Ledger | 9CMEOMLq8Bw4be51 | POST pos-order, GET pos-ledger-data |
 | POS Staff Shifts | ItBCSxMxzBwC94JR | POST pos-clockin, POST pos-clockout, GET pos-shifts |
-| POS Inventory | NiomnuBga6PoJkSI | GET/POST pos-inventory |
+| POS Inventory | NiomnuBga6PoJkSI | GET/POST pos-inventory, POST pos-inventory-deduct (called by the order workflow) |
 | POS Expenses | OlhcZH3hPoPVEf1a | GET/POST pos-expenses (`action: add|delete`) |
 | POS Reset Data | PkgEQidN4UXBaUhK | POST pos-reset-data (clears both DBs) |
 | POS Session Log | B5asj6P35UVwjpFa | POST pos-session-log (just acks) |
@@ -37,6 +37,11 @@ JSON copies are in `n8n/` (gitignored). Unrelated workflows "Caloocan Urgent Bot
 2. New workflow: `POST /api/v1/workflows`. Data tables: `/api/v1/data-tables`.
 3. Gotchas learned: `$env` is blocked in n8n (inline keys instead); Data Table reserved column names (`id, createdAt, updatedAt`); a node run with N input items runs N times (use `executeOnce` on get-all nodes); empty reads need `alwaysOutputData`; Cloudflare 403s the default Python user-agent (send a browser UA); `queryReplacement` must be an array expression; webhook paths only work when the workflow is Active.
 4. Respond to webhooks with `{success, ...}`: the frontend relies on `success` (order rejected non-retryably if `success` is false).
+
+## Inventory auto-deduct (added 2026-12-03)
+- Recipes + low-stock rules live in `src/stock.js` (shared by POS and Ledger guide). Inventory names are free text; ingredients match by accepted aliases, unknown ones are ignored.
+- POS blocks a product when stock left (minus the cart) is at/below `lowStockThreshold` or below the needed amount, and sends `stockUse: [{name, qty}]` with each order.
+- `POS Orders & Ledger` forwards `stockUse` after the order is saved (Prepare/Send Stock Deduction -> `pos-inventory-deduct`), so duplicate resends never deduct twice. Deduct only updates existing rows (never creates), floors at 0.
 
 ## Testing
 Hit the production webhooks with an end-to-end script (clock in, orders incl. duplicate resend and apostrophes, shift totals, clock out, inventory, expenses, reset) and check Supabase rows via pg8000 (`pip install pg8000` in a venv; connect with ssl verify off). Always finish with `pos-reset-data` and confirm both DBs are empty. The failover test (rename Supabase tables or pause the project) was NOT yet verified; the sandbox blocked renaming the user's tables, so ask first.

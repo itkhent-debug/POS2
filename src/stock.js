@@ -1,0 +1,130 @@
+// Inventory auto-deduct rules shared by the POS (disable low-stock items, build the deduction)
+// and the Ledger (shows the recipe guide). Inventory items are free text, so each ingredient lists
+// the names it accepts; only ingredients that exist in the inventory are tracked.
+
+export const SIZE_MULT = { "12oz": 1, "16oz": 1.5, "24oz": 2 };
+
+const DRINK_CATEGORIES = ["Espresso", "Non-Coffee", "Refreshers", "Blended", "Iced Coffee", "Milk Tea", "Fruit Tea", "Frappe"];
+const COFFEE_BLENDED_IDS = [25, 26, 27, 28, 29, 30];
+const WING_PIECES = { 44: 3, 45: 6, 46: 9 };
+
+// scale=false means the amount does not grow with the cup size (a cup is always one cup).
+const ING = {
+  cup: { label: "Cups", unit: "pcs", aliases: ["cup", "plastic cup", "drink cup"], scale: false },
+  lid: { label: "Cup Lids", unit: "pcs", aliases: ["cup lid", "lid", "takip"], scale: false },
+  straw: { label: "Straws", unit: "pcs", aliases: ["straw", "plastic straw", "boba straw"], scale: false },
+  tissue: { label: "Tissue", unit: "pcs", aliases: ["tissue", "napkin", "table napkin"], scale: false },
+  beans: { label: "Espresso Beans", unit: "kg", aliases: ["espresso bean", "coffee bean", "bean", "coffee"], scale: true },
+  milk: { label: "Fresh Milk", unit: "L", aliases: ["milk", "fresh milk"], scale: true },
+  teaPowder: { label: "Milk Tea Powder", unit: "kg", aliases: ["milk tea powder", "tea powder"], scale: true },
+  wings: { label: "Chicken Wings", unit: "pcs", aliases: ["chicken wing", "wing"], scale: false },
+  buns: { label: "Burger Buns", unit: "pcs", aliases: ["burger bun", "bun"], scale: false },
+  waffle: { label: "Waffle Mix", unit: "kg", aliases: ["waffle mix", "waffle batter"], scale: false },
+  pasta: { label: "Pasta Noodles", unit: "kg", aliases: ["pasta noodle", "pasta", "noodle"], scale: false },
+  nacho: { label: "Nacho Chips", unit: "kg", aliases: ["nacho chip", "nachos", "nacho"], scale: false },
+};
+
+export function normName(s) {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w))
+    .join(" ");
+}
+
+// Ingredients (per 1 serving at 12oz) a product uses, as [ingredientKey, amount] pairs.
+export function recipeFor(product) {
+  const out = [];
+  const cat = product.category;
+  if (DRINK_CATEGORIES.includes(cat)) out.push(["cup", 1], ["lid", 1]);
+  if (DRINK_CATEGORIES.includes(cat) && cat !== "Espresso") out.push(["straw", 1]);
+  out.push(["tissue", 1]);
+  if (cat === "Espresso" || cat === "Iced Coffee" || COFFEE_BLENDED_IDS.includes(product.id)) out.push(["beans", 0.018]);
+  if (["Espresso", "Non-Coffee", "Iced Coffee", "Milk Tea", "Frappe", "Blended"].includes(cat)) out.push(["milk", 0.1]);
+  if (cat === "Milk Tea") out.push(["teaPowder", 0.025]);
+  if (cat === "Chicken Wings") out.push(["wings", WING_PIECES[product.id] || 3]);
+  if (cat === "Burger") out.push(["buns", 1]);
+  if (cat === "Waffle") out.push(["waffle", 0.1]);
+  if (cat === "Pasta") out.push(["pasta", 0.15]);
+  if (cat === "Nachos") out.push(["nacho", 0.1]);
+  return out;
+}
+
+function round(n) {
+  return Math.round(n * 10000) / 10000;
+}
+
+function findInventoryItem(inventory, aliases, exactName) {
+  const wanted = new Set([...(aliases || []).map(normName), ...(exactName ? [normName(exactName)] : [])]);
+  return inventory.find((it) => wanted.has(normName(it.name)));
+}
+
+// What one line (product + size, qty servings) takes out of the inventory: [{ name, qty, item }].
+// Ingredients that are not in the inventory are ignored, so nothing is blocked until stock is added.
+export function usageFor(product, size, qty, inventory) {
+  if (!product || !Array.isArray(inventory) || inventory.length === 0) return [];
+  const mult = SIZE_MULT[size] || 1;
+  const use = new Map();
+  const add = (item, amount) => {
+    if (!item) return;
+    use.set(item.name, { name: item.name, qty: round((use.get(item.name)?.qty || 0) + amount * qty), item });
+  };
+  for (const [key, amount] of recipeFor(product)) {
+    const ing = ING[key];
+    add(findInventoryItem(inventory, ing.aliases), ing.scale ? amount * mult : amount);
+  }
+  // A product stocked under its own name (e.g. a bottled drink or pastry) is deducted 1 per sale.
+  const direct = inventory.find((it) => normName(it.name) === normName(product.name));
+  if (direct) add(direct, 1);
+  return [...use.values()];
+}
+
+// Total inventory use of the whole cart, keyed by inventory item name.
+export function cartUsage(cart, products, inventory) {
+  const total = {};
+  for (const line of cart) {
+    const product = products.find((p) => p.id === line.productId);
+    if (!product) continue;
+    for (const u of usageFor(product, line.size, line.qty, inventory)) total[u.name] = round((total[u.name] || 0) + u.qty);
+  }
+  return total;
+}
+
+// Why one more serving of this product can't be sold, or null when it can.
+// An item is blocked once the stock left after the cart is at or below its low-stock level.
+export function stockBlock(product, size, inventory, usedByCart) {
+  for (const u of usageFor(product, size, 1, inventory)) {
+    const left = Number(u.item.quantity) - (usedByCart[u.name] || 0);
+    const low = Number(u.item.lowStockThreshold) || 0;
+    if (left <= low || left < u.qty) return { item: u.name, unit: u.item.unit, left: Math.max(0, round(left)) };
+  }
+  return null;
+}
+
+// The stockUse list sent with an order so n8n can deduct it (aggregated by inventory name).
+export function stockUseFor(cart, products, inventory) {
+  return Object.entries(cartUsage(cart, products, inventory))
+    .filter(([, qty]) => qty > 0)
+    .map(([name, qty]) => ({ name, qty }));
+}
+
+// Read-only guide rows for the Ledger inventory tab.
+export function recipeGuide() {
+  const rows = [
+    ["Cups", "All drinks", "1 pcs", ING.cup],
+    ["Cup Lids", "All drinks", "1 pcs", ING.lid],
+    ["Straws", "All drinks except Espresso", "1 pcs", ING.straw],
+    ["Tissue", "Every product", "1 pcs", ING.tissue],
+    ["Espresso Beans", "Espresso, Iced Coffee, coffee Blended", "0.018 kg", ING.beans],
+    ["Fresh Milk", "Espresso, Non-Coffee, Iced Coffee, Milk Tea, Frappe, Blended", "0.1 L", ING.milk],
+    ["Milk Tea Powder", "Milk Tea", "0.025 kg", ING.teaPowder],
+    ["Chicken Wings", "Chicken Wings (3 / 6 / 9 pcs)", "3 / 6 / 9 pcs", ING.wings],
+    ["Burger Buns", "Burger", "1 pcs", ING.buns],
+    ["Waffle Mix", "Waffle", "0.1 kg", ING.waffle],
+    ["Pasta Noodles", "Pasta", "0.15 kg", ING.pasta],
+    ["Nacho Chips", "Nachos", "0.1 kg", ING.nacho],
+  ];
+  return rows.map(([name, usedFor, perServing, ing]) => ({ name, usedFor, perServing, aliases: ing.aliases }));
+}

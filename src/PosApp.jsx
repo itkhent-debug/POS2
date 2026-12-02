@@ -28,6 +28,7 @@ import {
   ShoppingBag,
 } from "lucide-react";
 import logo from "./assets/logo.jpg";
+import { cartUsage, stockBlock, stockUseFor } from "./stock";
 
 const STAFF_ACCOUNTS = [
   { name: "Juan", password: "juan123" },
@@ -192,6 +193,8 @@ const TAX_RATE = 0.05;
 const COST_MARGIN = 0.4; // estimated cost as a % of price, used for profit/loss reporting
 const N8N_WEBHOOK_URL = `${N8N_WEBHOOK_BASE}/pos-order`;
 const LEDGER_API_URL = `${N8N_WEBHOOK_BASE}/pos-ledger-data`;
+const INVENTORY_API_URL = `${N8N_WEBHOOK_BASE}/pos-inventory`;
+const INVENTORY_REFRESH_MS = 15000;
 const PENDING_ORDERS_KEY = "cafe-brewm-pending-orders";
 const LAST_ORDER_NUMBER_KEY = "cafe-brewm-last-order-number";
 const PENDING_RETRY_MS = 20000;
@@ -533,6 +536,7 @@ export default function PosApp() {
   const [activeCategory, setActiveCategory] = useState("All Items");
   const [query, setQuery] = useState("");
   const [cart, setCart] = useState([]);
+  const [inventory, setInventory] = useState([]);
   const [orderType, setOrderType] = useState("Pickup");
   const [discountPct, setDiscountPct] = useState(0);
   const [note, setNote] = useState("");
@@ -628,6 +632,26 @@ export default function PosApp() {
     };
   }, []);
 
+  async function loadInventory() {
+    try {
+      const res = await apiFetch(INVENTORY_API_URL);
+      const data = await res.json();
+      if (Array.isArray(data?.items)) setInventory(data.items);
+    } catch {
+      // Keep the last known stock; selling is never blocked just because stock couldn't be loaded.
+    }
+  }
+
+  useEffect(() => {
+    if (authPhase !== "pos") return;
+    loadInventory();
+    const id = setInterval(loadInventory, INVENTORY_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [authPhase]);
+
+  // Stock the cart already takes, so a product is blocked as soon as the cart would use up its stock.
+  const cartUse = useMemo(() => cartUsage(cart, PRODUCTS, inventory), [cart, inventory]);
+
   const categoryCounts = useMemo(() => {
     const counts = { "All Items": PRODUCTS.length };
     PRODUCTS.forEach((p) => {
@@ -667,11 +691,23 @@ export default function PosApp() {
       if (existing) {
         return prev.map((i) => (i.id === product.id ? { ...i, qty: i.qty + 1 } : i));
       }
-      return [...prev, { id: product.id, name: product.name, price: product.price, image: product.image, qty: 1 }];
+      return [
+        ...prev,
+        { id: product.id, name: product.name, price: product.price, image: product.image, qty: 1, productId: product.productId, size: product.size },
+      ];
     });
   }
 
   function changeQty(id, delta) {
+    if (delta > 0) {
+      const line = cart.find((i) => i.id === id);
+      const product = line && PRODUCTS.find((p) => p.id === line.productId);
+      const block = product && stockBlock(product, line.size, inventory, cartUse);
+      if (block) {
+        showToast(`Not enough stock: ${block.item} is low (${block.left} ${block.unit} left).`, "error");
+        return;
+      }
+    }
     setCart((prev) =>
       prev
         .map((i) => (i.id === id ? { ...i, qty: i.qty + delta } : i))
@@ -690,7 +726,12 @@ export default function PosApp() {
     const price = product.price + (sizeOption?.extra || 0);
     const id = mode === "tempSize" ? `${product.id}-${temp}-${size}` : `${product.id}-${size}`;
     const name = mode === "tempSize" ? `${product.name} (${temp}, ${size})` : `${product.name} (${size})`;
-    addToCart({ id, name, price, image: product.image });
+    const block = stockBlock(product, size, inventory, cartUse);
+    if (block) {
+      showToast(`Not enough stock: ${block.item} is low (${block.left} ${block.unit} left).`, "error");
+      return;
+    }
+    addToCart({ id, name, price, image: product.image, productId: product.id, size });
     setVariantModal(null);
   }
 
@@ -750,6 +791,8 @@ export default function PosApp() {
       orderType,
       note,
       staffName: currentStaff,
+      // Inventory to deduct for this order; n8n applies it once, after the order is saved.
+      stockUse: stockUseFor(cart, PRODUCTS, inventory),
     };
 
     setOrderStatus("loading");
@@ -771,6 +814,16 @@ export default function PosApp() {
       // Storage blocked — the ledger sync on next load still restores numbering.
     }
     setOrderNumber((n) => Math.max(n, payload.orderNumber + 1));
+    if (payload.stockUse.length > 0) {
+      setInventory((prev) =>
+        prev.map((it) => {
+          const u = payload.stockUse.find((x) => x.name === it.name);
+          return u ? { ...it, quantity: Math.max(0, Math.round((Number(it.quantity) - u.qty) * 10000) / 10000) } : it;
+        })
+      );
+      setTimeout(loadInventory, 4000);
+      setTimeout(loadInventory, 10000);
+    }
     setOrderStatus("success");
     showToast(result.text, result.tone);
 
@@ -1197,24 +1250,38 @@ export default function PosApp() {
                 0
               );
 
+              const block = stockBlock(p, null, inventory, cartUse);
+
               return (
                 <button
                   key={p.id}
+                  disabled={!!block}
+                  title={block ? `${block.item} is low` : undefined}
                   onClick={() => {
                     if (hasTempSize) {
                       setVariantModal({ product: p, mode: "tempSize", temp: "Hot", size: "12oz" });
                     } else if (hasSizeOnly) {
                       setVariantModal({ product: p, mode: "sizeOnly", size: "12oz" });
                     } else {
-                      addToCart(p);
+                      addToCart({ ...p, productId: p.id, size: null });
                     }
                   }}
-                  className={`group relative text-left bg-white rounded-2xl border p-3.5 flex flex-col justify-between transition-all duration-200 hover:shadow-md hover:border-neutral-300 active:scale-[0.99] ${
+                  className={`group relative text-left bg-white rounded-2xl border p-3.5 flex flex-col justify-between transition-all duration-200 ${
+                    block
+                      ? "opacity-55 grayscale cursor-not-allowed"
+                      : "hover:shadow-md hover:border-neutral-300 active:scale-[0.99]"
+                  } ${
                     inCartQty > 0
                       ? "border-neutral-900 ring-2 ring-neutral-900/10 shadow-sm"
                       : "border-neutral-200/80 shadow-2xs"
                   }`}
                 >
+                  {block && (
+                    <span className="absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-full bg-rose-600 text-white text-[11px] font-bold shadow-md">
+                      {block.left <= 0 ? "Out of stock" : "Low stock"}
+                    </span>
+                  )}
+
                   {/* Quantity In Cart Badge */}
                   {inCartQty > 0 && (
                     <span className="absolute top-2.5 right-2.5 z-10 px-2.5 py-1 rounded-full bg-neutral-900/90 backdrop-blur-xs text-white font-mono-num text-[11px] font-bold shadow-md animate-pop">
@@ -1270,7 +1337,9 @@ export default function PosApp() {
                       className={`h-7 w-7 rounded-lg flex items-center justify-center transition-all ${
                         inCartQty > 0
                           ? "bg-neutral-900 text-white"
-                          : "bg-neutral-100 text-neutral-600 group-hover:bg-neutral-900 group-hover:text-white"
+                          : block
+                            ? "bg-neutral-100 text-neutral-400"
+                            : "bg-neutral-100 text-neutral-600 group-hover:bg-neutral-900 group-hover:text-white"
                       }`}
                     >
                       <Plus className="h-4 w-4" />
@@ -1397,6 +1466,7 @@ export default function PosApp() {
                   </span>
                   <button
                     onClick={() => changeQty(item.id, 1)}
+                    title="Add one more"
                     className="h-6 w-6 rounded-lg border border-neutral-200 bg-white flex items-center justify-center text-neutral-600 hover:border-neutral-900 hover:text-neutral-900 transition-colors shadow-2xs"
                   >
                     <Plus className="h-3 w-3" />
@@ -1606,12 +1676,16 @@ export default function PosApp() {
               <div className="grid grid-cols-3 gap-2">
                 {SIZE_OPTIONS.map((s) => {
                   const active = variantModal.size === s.label;
+                  const sizeBlock = stockBlock(variantModal.product, s.label, inventory, cartUse);
                   return (
                     <button
                       key={s.label}
+                      disabled={!!sizeBlock}
                       onClick={() => setVariantModal((v) => ({ ...v, size: s.label }))}
                       className={`rounded-xl border p-2.5 text-center transition-all ${
-                        active
+                        sizeBlock
+                          ? "border-neutral-200 bg-neutral-100 text-neutral-400 cursor-not-allowed line-through"
+                          : active
                           ? "border-neutral-900 bg-neutral-900 text-white shadow-2xs"
                           : "border-neutral-200 bg-neutral-50/60 text-neutral-700 hover:border-neutral-300"
                       }`}
@@ -1635,7 +1709,8 @@ export default function PosApp() {
               </button>
               <button
                 onClick={confirmVariant}
-                className="flex-1 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-semibold py-2.5 transition-all shadow-xs"
+                disabled={!!stockBlock(variantModal.product, variantModal.size, inventory, cartUse)}
+                className="flex-1 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-semibold py-2.5 transition-all shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Add to Cart
               </button>

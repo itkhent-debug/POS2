@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { apiFetch, N8N_WEBHOOK_BASE } from "./apiFetch";
+import { recipeGuide } from "./stock";
 import {
   Search,
   Download,
@@ -1290,6 +1291,41 @@ function InventoryTab() {
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Auto-deduct guide */}
+      <div className="rounded-2xl border border-neutral-200/80 bg-white shadow-subtle p-5">
+        <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Automatic stock deduction</h3>
+        <p className="text-xs text-neutral-500 mt-1 mb-3">
+          Every sale in the POS deducts the ingredients below (per serving, 12oz; 16oz uses 1.5x and 24oz uses 2x, cups stay 1).
+          Only items that exist in this inventory under one of the accepted names are tracked. When an item reaches its low-stock level,
+          the products that need it are disabled in the POS.
+        </p>
+        <div className="overflow-x-auto custom-scrollbar">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-neutral-100 text-neutral-400 uppercase tracking-wider font-semibold">
+                <th className="text-left px-3 py-2">Inventory item</th>
+                <th className="text-left px-3 py-2">Used for</th>
+                <th className="text-left px-3 py-2">Per serving</th>
+                <th className="text-left px-3 py-2">Also accepted names</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100">
+              {recipeGuide().map((r) => (
+                <tr key={r.name}>
+                  <td className="px-3 py-2 font-semibold text-neutral-900">{r.name}</td>
+                  <td className="px-3 py-2 text-neutral-600">{r.usedFor}</td>
+                  <td className="px-3 py-2 font-mono-num text-neutral-900">{r.perServing}</td>
+                  <td className="px-3 py-2 text-neutral-400">{r.aliases.join(", ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-[11px] text-neutral-400 mt-2">
+          A product stocked under its own exact name (for example "Plain Waffle") is also deducted 1 per sale.
+        </p>
       </div>
 
       {/* Restock Modal */}
