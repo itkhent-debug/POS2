@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import { apiFetch, N8N_WEBHOOK_BASE } from "./apiFetch";
 import { recipeGuide, STOCK_CATALOG, STOCK_CATEGORIES, STOCK_UNITS, normName } from "./stock";
 import {
@@ -1151,6 +1152,17 @@ function LoginScreen({ onLogin }) {
   );
 }
 
+// Renders a modal on <body>: the tab content is animated (transformed), which would otherwise make
+// "fixed" position relative to the tab instead of the screen and push the modal off the bottom.
+function ModalPortal({ children }) {
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-black/40 backdrop-blur-sm px-4 py-6 animate-fade-in">
+      {children}
+    </div>,
+    document.body
+  );
+}
+
 function InventoryTab() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -1359,9 +1371,13 @@ function InventoryTab() {
       </div>
 
       {/* Auto-deduct guide */}
-      <div className="rounded-2xl border border-neutral-200/80 bg-white shadow-subtle p-5">
-        <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Automatic stock deduction</h3>
-        <p className="text-xs text-neutral-500 mt-1 mb-3">
+      <details className="group rounded-2xl border border-neutral-200/80 bg-white shadow-subtle p-5">
+        <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-bold text-neutral-900 tracking-tight">
+          Automatic stock deduction
+          <span className="text-[11px] font-semibold text-neutral-400 group-open:hidden">Show</span>
+          <span className="hidden text-[11px] font-semibold text-neutral-400 group-open:inline">Hide</span>
+        </summary>
+        <p className="text-xs text-neutral-500 mt-2 mb-3">
           Every sale in the POS deducts the ingredients below (per serving, 12oz; 16oz uses 1.5x and 24oz uses 2x, cups stay 1).
           Only items that exist in this inventory under one of the accepted names are tracked. When an item reaches its low-stock level,
           the products that need it are disabled in the POS.
@@ -1391,25 +1407,25 @@ function InventoryTab() {
         <p className="text-[11px] text-neutral-400 mt-2">
           A product stocked under its own exact name (for example "Plain Waffle") is also deducted 1 per sale.
         </p>
-      </div>
+      </details>
 
       {/* Restock Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4 animate-fade-in">
-          <div className="w-full max-w-sm rounded-3xl border border-neutral-200 bg-white shadow-2xl p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold text-neutral-900 tracking-tight">Add or Restock Supply</h3>
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-4 my-auto">
+            <div className="flex items-center justify-between mb-2.5">
+              <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Add or Restock Supply</h3>
               <button onClick={() => setModalOpen(false)} className="text-neutral-400 hover:text-neutral-800 p-1">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleSubmit} className="space-y-3.5">
+            <form onSubmit={handleSubmit} className="space-y-2.5">
               <div>
                 <label className="text-xs font-semibold text-neutral-600 mb-1 block">Item Name</label>
                 <select
                   value={form.name}
                   onChange={(e) => pickItem(e.target.value)}
-                  className="w-full rounded-xl border border-neutral-200 bg-white px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
+                  className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
                 >
                   <option value="">Select an item…</option>
                   {STOCK_CATALOG.map((c) => (
@@ -1426,7 +1442,7 @@ function InventoryTab() {
                     value={catalogItem?.category || ""}
                     disabled
                     title="Fixed for each item"
-                    className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2 text-xs text-neutral-600 outline-none"
+                    className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-1.5 text-xs text-neutral-600 outline-none"
                   >
                     <option value="">—</option>
                     {STOCK_CATEGORIES.map((c) => (
@@ -1442,7 +1458,7 @@ function InventoryTab() {
                     value={catalogItem?.unit || ""}
                     disabled
                     title="Fixed for each item"
-                    className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2 text-xs text-neutral-600 outline-none"
+                    className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-1.5 text-xs text-neutral-600 outline-none"
                   >
                     <option value="">—</option>
                     {STOCK_UNITS.map((u) => (
@@ -1453,57 +1469,59 @@ function InventoryTab() {
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="text-xs font-semibold text-neutral-600 mb-1 block">Quantity to add</label>
-                <input
-                  type="number"
-                  min="0.001"
-                  step="any"
-                  value={form.quantity}
-                  onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))}
-                  placeholder="Must be more than 0"
-                  className="w-full rounded-xl border border-neutral-200 px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
-                />
-                {form.quantity !== "" && !(Number(form.quantity) > 0) && (
-                  <p className="text-[11px] text-rose-500 mt-1">Quantity must be more than 0.</p>
-                )}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-neutral-600 mb-1 block">Quantity to add</label>
+                  <input
+                    type="number"
+                    min="0.001"
+                    step="any"
+                    value={form.quantity}
+                    onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))}
+                    placeholder="More than 0"
+                    className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-neutral-600 mb-1 block">Low-stock level</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={form.lowStockThreshold}
+                    onChange={(e) => setForm((f) => ({ ...f, lowStockThreshold: e.target.value }))}
+                    className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="text-xs font-semibold text-neutral-600 mb-1 block">Low Stock Alert Threshold</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={form.lowStockThreshold}
-                  onChange={(e) => setForm((f) => ({ ...f, lowStockThreshold: e.target.value }))}
-                  className="w-full rounded-xl border border-neutral-200 px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
-                />
-              </div>
-              <div className="flex items-center gap-2 pt-2">
+              {form.quantity !== "" && !(Number(form.quantity) > 0) && (
+                <p className="text-[11px] text-rose-500 -mt-1">Quantity must be more than 0.</p>
+              )}
+              <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2.5 hover:bg-neutral-50 transition-colors"
+                  className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving || !catalogItem || !(Number(form.quantity) > 0)}
-                  className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2.5 transition-colors"
+                  className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
                 >
                   {saving ? "Saving..." : "Save Stock"}
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </ModalPortal>
       )}
 
       {/* Delete confirmation */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4 animate-fade-in">
-          <div className="w-full max-w-sm rounded-3xl border border-neutral-200 bg-white shadow-2xl p-6">
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-3xl border border-neutral-200 bg-white shadow-2xl p-6 my-auto">
             <h3 className="text-base font-bold text-neutral-900 tracking-tight">Delete {deleteTarget.name}?</h3>
             <p className="text-xs text-neutral-500 mt-2">
               This removes the item and its {deleteTarget.quantity} {deleteTarget.unit} of stock from the inventory.
@@ -1525,7 +1543,7 @@ function InventoryTab() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalPortal>
       )}
     </div>
   );
@@ -1925,8 +1943,8 @@ function ExpensesTab({ notify }) {
 
       {/* Add Expense Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4 animate-fade-in">
-          <div className="w-full max-w-sm rounded-3xl border border-neutral-200 bg-white shadow-2xl p-6 animate-pop">
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-3xl border border-neutral-200 bg-white shadow-2xl p-6 my-auto animate-pop">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-neutral-900 tracking-tight">Add Expense</h3>
               <button onClick={() => setModalOpen(false)} className="text-neutral-400 hover:text-neutral-800 p-1">
@@ -1999,7 +2017,7 @@ function ExpensesTab({ notify }) {
               </div>
             </form>
           </div>
-        </div>
+        </ModalPortal>
       )}
     </div>
   );
