@@ -9,6 +9,7 @@ import {
   Bell,
   Printer,
   Banknote,
+  Smartphone,
   Coffee,
   CupSoda,
   Sandwich,
@@ -181,7 +182,10 @@ const CATEGORIES = [
   "Waffle",
 ];
 const ORDER_TYPES = ["Pickup", "Delivery", "Dine In"];
-const PAYMENT_METHODS = [{ id: "cash", label: "Cash Payment", icon: Banknote }];
+const PAYMENT_METHODS = [
+  { id: "cash", label: "Cash", name: "Cash", icon: Banknote },
+  { id: "ewallet", label: "E-Wallet (GCash / Maya)", name: "E-Wallet", icon: Smartphone },
+];
 const SIZE_OPTIONS = [
   { label: "12oz", extra: 0 },
   { label: "16oz", extra: 20 },
@@ -636,10 +640,14 @@ export default function PosApp() {
     try {
       const res = await apiFetch(INVENTORY_API_URL);
       const data = await res.json();
-      if (Array.isArray(data?.items)) setInventory(data.items);
+      if (Array.isArray(data?.items)) {
+        setInventory(data.items);
+        return data.items;
+      }
     } catch {
       // Keep the last known stock; selling is never blocked just because stock couldn't be loaded.
     }
+    return null;
   }
 
   useEffect(() => {
@@ -770,6 +778,11 @@ export default function PosApp() {
   async function placeOrder() {
     if (cart.length === 0 || orderStatus !== "idle") return;
 
+    // If the stock hasn't loaded yet (just logged in, or the network blipped), load it now so this
+    // order still deducts its ingredients.
+    let stock = inventory;
+    if (stock.length === 0) stock = (await loadInventory()) || [];
+
     const itemsCost = cart.reduce((sum, i) => sum + i.price * i.qty * COST_MARGIN, 0);
     const profit = (subtotal - itemsCost) * (1 - discountPct / 100);
 
@@ -787,12 +800,12 @@ export default function PosApp() {
       total,
       cost: itemsCost,
       profit,
-      paymentMethod,
+      paymentMethod: PAYMENT_METHODS.find((m) => m.id === paymentMethod)?.name || "Cash",
       orderType,
       note,
       staffName: currentStaff,
       // Inventory to deduct for this order; n8n applies it once, after the order is saved.
-      stockUse: stockUseFor(cart, PRODUCTS, inventory),
+      stockUse: stockUseFor(cart, PRODUCTS, stock),
     };
 
     setOrderStatus("loading");
@@ -1513,7 +1526,7 @@ export default function PosApp() {
             <span className="text-[11px] font-bold text-neutral-500 uppercase tracking-wider block mb-1.5">
               Payment Method
             </span>
-            <div className="grid grid-cols-1 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {PAYMENT_METHODS.map((m) => {
                 const Icon = m.icon;
                 const active = paymentMethod === m.id;

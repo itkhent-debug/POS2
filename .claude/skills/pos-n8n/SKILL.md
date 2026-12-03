@@ -43,6 +43,9 @@ JSON copies are in `n8n/` (gitignored). Unrelated workflows "Caloocan Urgent Bot
 - POS blocks a product when stock left (minus the cart) is at/below `lowStockThreshold` or below the needed amount, and sends `stockUse: [{name, qty}]` with each order.
 - `POS Orders & Ledger` forwards `stockUse` after the order is saved (Prepare/Send Stock Deduction -> `pos-inventory-deduct`), so duplicate resends never deduct twice. Deduct only updates existing rows (never creates), floors at 0.
 
+- Stock items are a FIXED catalog (`STOCK_CATALOG` in `src/stock.js`): the Ledger only offers a dropdown (category/unit locked per item), quantity to add must be > 0, each row has Add and Delete. Delete = POST `pos-inventory-delete` {name} (Data Table + Supabase). Compute Quantity floors stock at 0.
+- Payments: POS sends `paymentMethod` "Cash" or "E-Wallet"; Ledger normalizes legacy "cash" via `payLabel`. Staff tab splits each shift's sales into Cash / E-Wallet from the orders that staff rang up between clock in and out.
+
 ## Testing
 Hit the production webhooks with an end-to-end script (clock in, orders incl. duplicate resend and apostrophes, shift totals, clock out, inventory, expenses, reset) and check Supabase rows via pg8000 (`pip install pg8000` in a venv; connect with ssl verify off). Always finish with `pos-reset-data` and confirm both DBs are empty. The failover test (rename Supabase tables or pause the project) was NOT yet verified; the sandbox blocked renaming the user's tables, so ask first.
 

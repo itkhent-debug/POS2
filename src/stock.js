@@ -24,6 +24,25 @@ const ING = {
   nacho: { label: "Nacho Chips", unit: "kg", aliases: ["nacho chip", "nachos", "nacho"], scale: false },
 };
 
+// The fixed list of stock items. The Ledger only lets staff pick from this list, so the same item can
+// never be saved under two spellings; category and unit follow the item.
+export const STOCK_UNITS = ["pcs", "kg", "g", "L", "mL"];
+export const STOCK_CATEGORIES = ["Packaging", "Coffee", "Dairy", "Tea", "Food"];
+export const STOCK_CATALOG = [
+  { name: "Cups", category: "Packaging", unit: "pcs", lowStock: 30 },
+  { name: "Cup Lids", category: "Packaging", unit: "pcs", lowStock: 30 },
+  { name: "Straws", category: "Packaging", unit: "pcs", lowStock: 30 },
+  { name: "Tissue", category: "Packaging", unit: "pcs", lowStock: 50 },
+  { name: "Espresso Beans", category: "Coffee", unit: "kg", lowStock: 1 },
+  { name: "Fresh Milk", category: "Dairy", unit: "L", lowStock: 5 },
+  { name: "Milk Tea Powder", category: "Tea", unit: "kg", lowStock: 1 },
+  { name: "Chicken Wings", category: "Food", unit: "pcs", lowStock: 20 },
+  { name: "Burger Buns", category: "Food", unit: "pcs", lowStock: 10 },
+  { name: "Waffle Mix", category: "Food", unit: "kg", lowStock: 1 },
+  { name: "Pasta Noodles", category: "Food", unit: "kg", lowStock: 1 },
+  { name: "Nacho Chips", category: "Food", unit: "kg", lowStock: 1 },
+];
+
 export function normName(s) {
   return String(s || "")
     .toLowerCase()

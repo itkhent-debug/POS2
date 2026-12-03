@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { apiFetch, N8N_WEBHOOK_BASE } from "./apiFetch";
-import { recipeGuide } from "./stock";
+import { recipeGuide, STOCK_CATALOG, STOCK_CATEGORIES, STOCK_UNITS, normName } from "./stock";
 import {
   Search,
   Download,
@@ -42,6 +42,7 @@ import {
 import logo from "./assets/logo.jpg";
 
 const INVENTORY_API_URL = `${N8N_WEBHOOK_BASE}/pos-inventory`;
+const INVENTORY_DELETE_URL = `${N8N_WEBHOOK_BASE}/pos-inventory-delete`;
 const SHIFTS_API_URL = `${N8N_WEBHOOK_BASE}/pos-shifts`;
 const RESET_API_URL = `${N8N_WEBHOOK_BASE}/pos-reset-data`;
 
@@ -63,6 +64,15 @@ function logSession(type, name, action, token) {
 
 // Sophisticated modern color palette for charts & breakdowns
 const DONUT_COLORS = ["#18181b", "#b45309", "#059669", "#2563eb", "#7c3aed", "#d97706", "#e11d48", "#64748b"];
+
+// Older orders were saved as "cash"; e-wallet orders as "E-Wallet" (also accepts GCash/Maya spellings).
+function payLabel(raw) {
+  const v = String(raw || "").trim().toLowerCase();
+  if (!v) return "Other";
+  if (/wallet|gcash|maya|paymaya/.test(v)) return "E-Wallet";
+  if (v === "cash" || v.startsWith("cash")) return "Cash";
+  return String(raw).trim();
+}
 
 function peso(n) {
   return (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -258,7 +268,7 @@ function OrderDetailModal({ order, onClose }) {
             </div>
             <div className="flex flex-col items-end gap-1">
               <span className="inline-flex items-center rounded-full bg-neutral-100 text-neutral-700 px-2 py-0.5 font-medium text-[11px] capitalize">
-                {order.paymentMethod}
+                {payLabel(order.paymentMethod)}
               </span>
               <span
                 className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium text-[11px] ${
@@ -1147,7 +1157,44 @@ function InventoryTab() {
   const [error, setError] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ name: "", category: "", quantity: "", unit: "pcs", lowStockThreshold: "5" });
+  const emptyForm = { name: "", quantity: "", lowStockThreshold: "" };
+  const [form, setForm] = useState(emptyForm);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const catalogItem = STOCK_CATALOG.find((c) => c.name === form.name);
+
+  function openRestock(name = "") {
+    const c = STOCK_CATALOG.find((x) => x.name === name);
+    setForm({ name, quantity: "", lowStockThreshold: c ? String(c.lowStock) : "" });
+    setError(null);
+    setModalOpen(true);
+  }
+
+  function pickItem(name) {
+    const c = STOCK_CATALOG.find((x) => x.name === name);
+    setForm((f) => ({ ...f, name, lowStockThreshold: c ? String(c.lowStock) : "" }));
+  }
+
+  async function handleDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await apiFetch(INVENTORY_DELETE_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: deleteTarget.name }),
+      });
+      const data = await res.json();
+      if (!data?.success) throw new Error("rejected");
+      setDeleteTarget(null);
+      await load();
+    } catch {
+      setError("Couldn't delete the item. Please try again.");
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   async function load({ silent = false } = {}) {
     if (!silent) {
@@ -1173,21 +1220,22 @@ function InventoryTab() {
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (!form.name.trim() || !form.quantity) return;
+    const qty = Number(form.quantity);
+    if (!catalogItem || !(qty > 0)) return; // only listed items, and only a quantity above zero
     setSaving(true);
     try {
       await apiFetch(INVENTORY_API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: form.name.trim(),
-          category: form.category.trim() || "Uncategorized",
-          quantityDelta: Number(form.quantity),
-          unit: form.unit,
-          lowStockThreshold: Number(form.lowStockThreshold) || 0,
+          name: catalogItem.name,
+          category: catalogItem.category,
+          quantityDelta: qty,
+          unit: catalogItem.unit,
+          lowStockThreshold: Math.max(0, Number(form.lowStockThreshold) || 0),
         }),
       });
-      setForm({ name: "", category: "", quantity: "", unit: "pcs", lowStockThreshold: "5" });
+      setForm(emptyForm);
       setModalOpen(false);
       await load();
     } catch (err) {
@@ -1215,7 +1263,7 @@ function InventoryTab() {
             Refresh
           </button>
           <button
-            onClick={() => setModalOpen(true)}
+            onClick={() => openRestock()}
             className="flex items-center gap-1.5 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-semibold px-4 py-2 shadow-sm transition-all"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1235,26 +1283,27 @@ function InventoryTab() {
                 <th className="text-left px-4 py-3.5">Unit</th>
                 <th className="text-left px-4 py-3.5">Status</th>
                 <th className="text-left px-4 py-3.5">Last Updated</th>
+                <th className="text-right px-5 py-3.5">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
               {loading && (
                 <tr>
-                  <td colSpan={6} className="text-center py-12 text-neutral-400">
+                  <td colSpan={7} className="text-center py-12 text-neutral-400">
                     Loading inventory records...
                   </td>
                 </tr>
               )}
               {!loading && error && (
                 <tr>
-                  <td colSpan={6} className="text-center py-12 text-rose-500 font-medium">
+                  <td colSpan={7} className="text-center py-12 text-rose-500 font-medium">
                     {error}
                   </td>
                 </tr>
               )}
               {!loading && !error && items.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="text-center py-12 text-neutral-400">
+                  <td colSpan={7} className="text-center py-12 text-neutral-400">
                     No items in inventory. Click "Add / Restock" to start.
                   </td>
                 </tr>
@@ -1284,6 +1333,22 @@ function InventoryTab() {
                       </td>
                       <td className="px-4 py-3.5 text-neutral-400 whitespace-nowrap font-mono-num text-[11px]">
                         {it.updatedAt}
+                      </td>
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <button
+                          onClick={() => openRestock(STOCK_CATALOG.find((c) => normName(c.name) === normName(it.name))?.name || "")}
+                          className="inline-flex items-center gap-1 text-neutral-700 hover:text-black font-semibold text-[11px] bg-neutral-100 hover:bg-neutral-200 px-2.5 py-1 rounded-lg transition-colors"
+                          title="Add stock"
+                        >
+                          <Plus className="h-3 w-3" /> Add
+                        </button>
+                        <button
+                          onClick={() => setDeleteTarget(it)}
+                          className="ml-1.5 inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-semibold text-[11px] bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg transition-colors"
+                          title="Delete item"
+                        >
+                          <Trash2 className="h-3 w-3" /> Delete
+                        </button>
                       </td>
                     </tr>
                   );
@@ -1341,47 +1406,74 @@ function InventoryTab() {
             <form onSubmit={handleSubmit} className="space-y-3.5">
               <div>
                 <label className="text-xs font-semibold text-neutral-600 mb-1 block">Item Name</label>
-                <input
+                <select
                   value={form.name}
-                  onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                  placeholder="e.g. Espresso Beans"
-                  className="w-full rounded-xl border border-neutral-200 px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-neutral-600 mb-1 block">Category</label>
-                <input
-                  value={form.category}
-                  onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
-                  placeholder="e.g. Coffee / Dairy / Packaging"
-                  className="w-full rounded-xl border border-neutral-200 px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
-                />
+                  onChange={(e) => pickItem(e.target.value)}
+                  className="w-full rounded-xl border border-neutral-200 bg-white px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
+                >
+                  <option value="">Select an item…</option>
+                  {STOCK_CATALOG.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold text-neutral-600 mb-1 block">Quantity Delta</label>
-                  <input
-                    type="number"
-                    value={form.quantity}
-                    onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))}
-                    placeholder="e.g. 10"
-                    className="w-full rounded-xl border border-neutral-200 px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
-                  />
+                  <label className="text-xs font-semibold text-neutral-600 mb-1 block">Category</label>
+                  <select
+                    value={catalogItem?.category || ""}
+                    disabled
+                    title="Fixed for each item"
+                    className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2 text-xs text-neutral-600 outline-none"
+                  >
+                    <option value="">—</option>
+                    {STOCK_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-neutral-600 mb-1 block">Unit</label>
-                  <input
-                    value={form.unit}
-                    onChange={(e) => setForm((f) => ({ ...f, unit: e.target.value }))}
-                    placeholder="pcs / kg / L"
-                    className="w-full rounded-xl border border-neutral-200 px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
-                  />
+                  <select
+                    value={catalogItem?.unit || ""}
+                    disabled
+                    title="Fixed for each item"
+                    className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2 text-xs text-neutral-600 outline-none"
+                  >
+                    <option value="">—</option>
+                    {STOCK_UNITS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-neutral-600 mb-1 block">Quantity to add</label>
+                <input
+                  type="number"
+                  min="0.001"
+                  step="any"
+                  value={form.quantity}
+                  onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))}
+                  placeholder="Must be more than 0"
+                  className="w-full rounded-xl border border-neutral-200 px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
+                />
+                {form.quantity !== "" && !(Number(form.quantity) > 0) && (
+                  <p className="text-[11px] text-rose-500 mt-1">Quantity must be more than 0.</p>
+                )}
               </div>
               <div>
                 <label className="text-xs font-semibold text-neutral-600 mb-1 block">Low Stock Alert Threshold</label>
                 <input
                   type="number"
+                  min="0"
+                  step="any"
                   value={form.lowStockThreshold}
                   onChange={(e) => setForm((f) => ({ ...f, lowStockThreshold: e.target.value }))}
                   className="w-full rounded-xl border border-neutral-200 px-3.5 py-2 text-xs outline-none focus:border-neutral-900 transition-colors"
@@ -1397,13 +1489,41 @@ function InventoryTab() {
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || !catalogItem || !(Number(form.quantity) > 0)}
                   className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2.5 transition-colors"
                 >
                   {saving ? "Saving..." : "Save Stock"}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete confirmation */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4 animate-fade-in">
+          <div className="w-full max-w-sm rounded-3xl border border-neutral-200 bg-white shadow-2xl p-6">
+            <h3 className="text-base font-bold text-neutral-900 tracking-tight">Delete {deleteTarget.name}?</h3>
+            <p className="text-xs text-neutral-500 mt-2">
+              This removes the item and its {deleteTarget.quantity} {deleteTarget.unit} of stock from the inventory.
+              Sales will no longer deduct it until you add it again.
+            </p>
+            <div className="flex items-center gap-2 pt-5">
+              <button
+                onClick={() => setDeleteTarget(null)}
+                className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2.5 hover:bg-neutral-50 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDelete}
+                disabled={deleting}
+                className="flex-1 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-neutral-300 text-white text-xs font-semibold py-2.5 transition-colors"
+              >
+                {deleting ? "Deleting..." : "Delete"}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1894,7 +2014,33 @@ function workHours(timeInTs, timeOutTs) {
   return ms / 1000 / 60 / 60;
 }
 
+// "2026-12-03" + "08:06 AM" -> "2026-12-03 08:06" so Manila times from orders and shifts compare as text.
+function minuteKey(date, time) {
+  const m = String(time || "").match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!date || !m) return null;
+  let h = Number(m[1]) % 12;
+  if (/pm/i.test(m[3] || "") || (!m[3] && Number(m[1]) >= 12)) h += 12;
+  return `${date} ${String(h).padStart(2, "0")}:${m[2]}`;
+}
+
+// Sales of one shift split by payment type, from the orders that same staff rang up while clocked in.
+function shiftPayments(shift, orders) {
+  const from = minuteKey(shift.dateIn, shift.timeIn);
+  const to = shift.timeOut ? minuteKey(shift.dateOut, shift.timeOut) : "9999-12-31 23:59";
+  const out = { cash: 0, ewallet: 0, other: 0 };
+  if (!from) return out;
+  for (const o of orders) {
+    if (o.staff !== shift.staffName) continue;
+    const k = minuteKey(o.date, o.time);
+    if (!k || k < from || k > to) continue;
+    const kind = payLabel(o.paymentMethod);
+    out[kind === "Cash" ? "cash" : kind === "E-Wallet" ? "ewallet" : "other"] += Number(o.total) || 0;
+  }
+  return out;
+}
+
 function StaffTab() {
+  const [orders, setOrders] = useState([]);
   const [shifts, setShifts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -1905,9 +2051,13 @@ function StaffTab() {
       setError(null);
     }
     try {
-      const res = await apiFetch(SHIFTS_API_URL);
+      const [res, ordersRes] = await Promise.all([
+        apiFetch(SHIFTS_API_URL),
+        apiFetch(LEDGER_API_URL).then((r) => r.json()).catch(() => null),
+      ]);
       const data = await res.json();
       setShifts(Array.isArray(data.shifts) ? data.shifts : []);
+      if (Array.isArray(ordersRes?.orders)) setOrders(ordersRes.orders);
       setError(null);
     } catch (err) {
       if (!silent) setError("Couldn't load staff records. Check if the n8n workflow is active.");
@@ -1943,6 +2093,8 @@ function StaffTab() {
         ["Status", shift.status],
         ["Orders handled", shift.orderCount],
         ["Total sales", `P${peso(shift.totalSales)}`],
+        ["Cash payments", `P${peso(shiftPayments(shift, orders).cash)}`],
+        ["E-Wallet payments", `P${peso(shiftPayments(shift, orders).ewallet)}`],
         ["Total profit", `P${peso(shift.totalProfit)}`],
       ],
       theme: "grid",
@@ -1965,7 +2117,7 @@ function StaffTab() {
 
     autoTable(doc, {
       startY: 32,
-      head: [["Staff", "Time In", "Time Out", "Work Hours", "Status", "Orders", "Sales", "Profit"]],
+      head: [["Staff", "Time In", "Time Out", "Work Hours", "Status", "Orders", "Sales", "Cash", "E-Wallet", "Profit"]],
       body: shifts.map((s) => [
         s.staffName,
         `${s.dayIn}, ${s.dateIn} ${s.timeIn}`,
@@ -1974,6 +2126,8 @@ function StaffTab() {
         s.status,
         s.orderCount,
         `P${peso(s.totalSales)}`,
+        `P${peso(shiftPayments(s, orders).cash)}`,
+        `P${peso(shiftPayments(s, orders).ewallet)}`,
         `P${peso(s.totalProfit)}`,
       ]),
       theme: "grid",
@@ -2024,6 +2178,8 @@ function StaffTab() {
                 <th className="text-left px-4 py-3.5">Status</th>
                 <th className="text-left px-4 py-3.5">Orders</th>
                 <th className="text-left px-4 py-3.5">Gross Sales</th>
+                <th className="text-left px-4 py-3.5">Cash</th>
+                <th className="text-left px-4 py-3.5">E-Wallet</th>
                 <th className="text-left px-4 py-3.5">Profit</th>
                 <th className="text-right px-5 py-3.5">Action</th>
               </tr>
@@ -2031,21 +2187,21 @@ function StaffTab() {
             <tbody className="divide-y divide-neutral-100">
               {loading && (
                 <tr>
-                  <td colSpan={9} className="text-center py-12 text-neutral-400">
+                  <td colSpan={11} className="text-center py-12 text-neutral-400">
                     Loading staff records...
                   </td>
                 </tr>
               )}
               {!loading && error && (
                 <tr>
-                  <td colSpan={9} className="text-center py-12 text-rose-500 font-medium">
+                  <td colSpan={11} className="text-center py-12 text-rose-500 font-medium">
                     {error}
                   </td>
                 </tr>
               )}
               {!loading && !error && shifts.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="text-center py-12 text-neutral-400">
+                  <td colSpan={11} className="text-center py-12 text-neutral-400">
                     No shift records found. Staff clock-in on the POS will show up here.
                   </td>
                 </tr>
@@ -2084,6 +2240,8 @@ function StaffTab() {
                     </td>
                     <td className="px-4 py-3.5 font-mono-num font-bold text-neutral-900">{s.orderCount}</td>
                     <td className="px-4 py-3.5 font-mono-num font-bold text-neutral-900">₱{peso(s.totalSales)}</td>
+                    <td className="px-4 py-3.5 font-mono-num font-semibold text-neutral-700">₱{peso(shiftPayments(s, orders).cash)}</td>
+                    <td className="px-4 py-3.5 font-mono-num font-semibold text-sky-700">₱{peso(shiftPayments(s, orders).ewallet)}</td>
                     <td className="px-4 py-3.5 font-mono-num font-bold text-emerald-600">₱{peso(s.totalProfit)}</td>
                     <td className="px-5 py-3.5 text-right">
                       <button
@@ -2248,7 +2406,7 @@ export default function LedgerDashboard() {
           `"${(o.customer || "").replace(/"/g, '""')}"`,
           `"${(o.staff || "").replace(/"/g, '""')}"`,
           `"${(o.items || "").replace(/"/g, '""')}"`,
-          o.paymentMethod,
+          payLabel(o.paymentMethod),
           o.orderType,
           o.day,
           o.date,
@@ -2308,7 +2466,7 @@ export default function LedgerDashboard() {
   const paymentBreakdown = useMemo(() => {
     const tally = new Map();
     for (const o of filtered) {
-      const key = (o.paymentMethod || "Other").trim() || "Other";
+      const key = payLabel(o.paymentMethod);
       tally.set(key, (tally.get(key) || 0) + (Number(o.total) || 0));
     }
     return Array.from(tally.entries())
@@ -2362,7 +2520,7 @@ export default function LedgerDashboard() {
           `"${(o.customer || "").replace(/"/g, '""')}"`,
           `"${(o.staff || "").replace(/"/g, '""')}"`,
           `"${(o.items || "").replace(/"/g, '""')}"`,
-          o.paymentMethod,
+          payLabel(o.paymentMethod),
           o.orderType,
           o.day,
           o.date,
@@ -3096,7 +3254,7 @@ export default function LedgerDashboard() {
                           </td>
                           <td className="px-3.5 py-3">
                             <span className="inline-flex items-center rounded-full bg-neutral-100 text-neutral-700 px-2 py-0.5 font-medium text-[11px] capitalize">
-                              {o.paymentMethod}
+                              {payLabel(o.paymentMethod)}
                             </span>
                           </td>
                           <td className="px-3.5 py-3">
