@@ -46,6 +46,8 @@ JSON copies are in `n8n/` (gitignored). Unrelated workflows "Caloocan Urgent Bot
 - Stock items are a FIXED catalog (`STOCK_CATALOG` in `src/stock.js`): the Ledger only offers a dropdown (category/unit locked per item), quantity to add must be > 0, each row has Add and Delete. Delete = POST `pos-inventory-delete` {name} (Data Table + Supabase). Compute Quantity floors stock at 0.
 - Payments: POS sends `paymentMethod` "Cash" or "E-Wallet"; Ledger normalizes legacy "cash" via `payLabel`. Staff tab splits each shift's sales into Cash / E-Wallet from the orders that staff rang up between clock in and out.
 
+- History / undo: Ledger logs add/delete stock, add/delete expense and reset to Data Table `pos_history` (id n1QEyQuyapbpB8cE; workflow `POS History` LqMbB4O9enOwCncG: POST pos-history-log, GET pos-history, POST pos-history-mark). The History tab can Undo stock add/delete and expense add/delete by calling the normal endpoints with the reverse change, then marks the entry undone. History is not mirrored to Supabase and is not cleared by Reset Data. Quantity to add must be at least 0.001.
+
 ## Testing
 Hit the production webhooks with an end-to-end script (clock in, orders incl. duplicate resend and apostrophes, shift totals, clock out, inventory, expenses, reset) and check Supabase rows via pg8000 (`pip install pg8000` in a venv; connect with ssl verify off). Always finish with `pos-reset-data` and confirm both DBs are empty. The failover test (rename Supabase tables or pause the project) was NOT yet verified; the sandbox blocked renaming the user's tables, so ask first.
 

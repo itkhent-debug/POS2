@@ -39,10 +39,14 @@ import {
   ReceiptText,
   CalendarDays,
   RotateCcw,
+  History as HistoryIcon,
 } from "lucide-react";
 import logo from "./assets/logo.jpg";
 
 const INVENTORY_API_URL = `${N8N_WEBHOOK_BASE}/pos-inventory`;
+const HISTORY_URL = `${N8N_WEBHOOK_BASE}/pos-history`;
+const HISTORY_LOG_URL = `${N8N_WEBHOOK_BASE}/pos-history-log`;
+const HISTORY_MARK_URL = `${N8N_WEBHOOK_BASE}/pos-history-mark`;
 const INVENTORY_DELETE_URL = `${N8N_WEBHOOK_BASE}/pos-inventory-delete`;
 const SHIFTS_API_URL = `${N8N_WEBHOOK_BASE}/pos-shifts`;
 const RESET_API_URL = `${N8N_WEBHOOK_BASE}/pos-reset-data`;
@@ -1152,6 +1156,20 @@ function LoginScreen({ onLogin }) {
   );
 }
 
+// Records what an admin did in the ledger so mistakes are easy to spot and undo (History tab).
+// Never throws: a failed log must not block the action itself.
+async function logHistory({ action, target, summary, payload }) {
+  try {
+    await apiFetch(HISTORY_LOG_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, target, summary, payload, by: ADMIN_USERNAME }),
+    });
+  } catch {
+    // ignore
+  }
+}
+
 // Renders a modal on <body>: the tab content is animated (transformed), which would otherwise make
 // "fixed" position relative to the tab instead of the screen and push the modal off the bottom.
 function ModalPortal({ children }) {
@@ -1174,6 +1192,9 @@ function InventoryTab() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const catalogItem = STOCK_CATALOG.find((c) => c.name === form.name);
+  // Smallest amount that can be added is 0.001 (never 0 or negative).
+  const qtyMin = 0.001;
+  const qtyOk = Number(form.quantity) >= qtyMin - 1e-9;
 
   function openRestock(name = "") {
     const c = STOCK_CATALOG.find((x) => x.name === name);
@@ -1198,6 +1219,18 @@ function InventoryTab() {
       });
       const data = await res.json();
       if (!data?.success) throw new Error("rejected");
+      logHistory({
+        action: "stock_delete",
+        target: deleteTarget.name,
+        summary: `Deleted ${deleteTarget.name} (had ${deleteTarget.quantity} ${deleteTarget.unit})`,
+        payload: {
+          name: deleteTarget.name,
+          category: deleteTarget.category,
+          unit: deleteTarget.unit,
+          quantity: Number(deleteTarget.quantity),
+          threshold: Number(deleteTarget.lowStockThreshold),
+        },
+      });
       setDeleteTarget(null);
       await load();
     } catch {
@@ -1233,7 +1266,7 @@ function InventoryTab() {
   async function handleSubmit(e) {
     e.preventDefault();
     const qty = Number(form.quantity);
-    if (!catalogItem || !(qty > 0)) return; // only listed items, and only a quantity above zero
+    if (!catalogItem || !qtyOk) return; // only listed items, and a valid quantity (never 0 or negative)
     setSaving(true);
     try {
       await apiFetch(INVENTORY_API_URL, {
@@ -1246,6 +1279,24 @@ function InventoryTab() {
           unit: catalogItem.unit,
           lowStockThreshold: Math.max(0, Number(form.lowStockThreshold) || 0),
         }),
+      });
+      const prev = items.find((it) => it.name === catalogItem.name);
+      const beforeQty = prev ? Number(prev.quantity) : null;
+      const afterQty = Math.round(((beforeQty || 0) + qty) * 10000) / 10000;
+      logHistory({
+        action: "stock_add",
+        target: catalogItem.name,
+        summary: `Added ${qty} ${catalogItem.unit} to ${catalogItem.name} (${beforeQty ?? 0} → ${afterQty} ${catalogItem.unit})`,
+        payload: {
+          name: catalogItem.name,
+          category: catalogItem.category,
+          unit: catalogItem.unit,
+          qty,
+          before: beforeQty,
+          after: afterQty,
+          oldThreshold: prev ? Number(prev.lowStockThreshold) : null,
+          threshold: Math.max(0, Number(form.lowStockThreshold) || 0),
+        },
       });
       setForm(emptyForm);
       setModalOpen(false);
@@ -1480,11 +1531,11 @@ function InventoryTab() {
                   <label className="text-xs font-semibold text-neutral-600 mb-1 block">Quantity to add</label>
                   <input
                     type="number"
-                    min="0.001"
-                    step="any"
+                    min={qtyMin}
+                    step={qtyMin}
                     value={form.quantity}
                     onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))}
-                    placeholder="More than 0"
+                    placeholder={`Min. ${qtyMin}`}
                     className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
                   />
                 </div>
@@ -1500,8 +1551,11 @@ function InventoryTab() {
                   />
                 </div>
               </div>
-              {form.quantity !== "" && !(Number(form.quantity) > 0) && (
-                <p className="text-[11px] text-rose-500 -mt-1">Quantity must be more than 0.</p>
+              {form.quantity !== "" && !qtyOk && (
+                <p className="text-[11px] text-rose-500 -mt-1">
+                  Minimum is {qtyMin}
+                  {catalogItem ? ` ${catalogItem.unit}` : ""}.
+                </p>
               )}
               <div className="flex items-center gap-2 pt-1">
                 <button
@@ -1513,12 +1567,12 @@ function InventoryTab() {
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || !catalogItem || !(Number(form.quantity) > 0)}
+                  disabled={saving || !catalogItem || !qtyOk}
                   className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
                 >
                   {saving ? (
                     "Saving..."
-                  ) : !catalogItem || !(Number(form.quantity) > 0) ? (
+                  ) : !catalogItem || !qtyOk ? (
                     <span className="inline-flex items-center justify-center gap-1.5">
                       <Lock className="h-3 w-3" /> Save Stock
                     </span>
@@ -1554,6 +1608,285 @@ function InventoryTab() {
                 className="flex-1 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-neutral-300 text-white text-xs font-semibold py-2.5 transition-colors"
               >
                 {deleting ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+    </div>
+  );
+}
+
+const HISTORY_LABELS = {
+  stock_add: { label: "Stock added", tone: "bg-emerald-50 text-emerald-700 border-emerald-200/60", filter: "stock" },
+  stock_delete: { label: "Stock deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "stock" },
+  expense_add: { label: "Expense added", tone: "bg-sky-50 text-sky-700 border-sky-200/60", filter: "expenses" },
+  expense_delete: { label: "Expense deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "expenses" },
+  reset: { label: "Data reset", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "reset" },
+};
+const HISTORY_UNDOABLE = ["stock_add", "stock_delete", "expense_add", "expense_delete"];
+
+function formatManila(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso || "—";
+  return d.toLocaleString("en-US", { timeZone: "Asia/Manila", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+async function postJson(url, body) {
+  const res = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => null);
+  if (!data?.success) throw new Error("The server rejected the request.");
+  return data;
+}
+
+// Reverses one logged action. Throws an Error with a readable message when it can't be undone safely.
+async function undoEntry(h) {
+  const p = h.payload || {};
+  if (h.action === "stock_add" || h.action === "stock_delete") {
+    const inv = (await apiFetch(INVENTORY_API_URL).then((r) => r.json())).items || [];
+    const current = inv.find((it) => it.name === p.name);
+    if (h.action === "stock_add") {
+      if (!current) throw new Error(`${p.name} no longer exists, so there is nothing to take the stock out of.`);
+      if (p.before === null) {
+        await postJson(INVENTORY_DELETE_URL, { name: p.name }); // the add created the item: undo removes it
+      } else {
+        await postJson(INVENTORY_API_URL, {
+          name: p.name,
+          category: p.category,
+          unit: p.unit,
+          quantityDelta: -Number(p.qty),
+          lowStockThreshold: p.oldThreshold ?? p.threshold,
+        });
+      }
+    } else {
+      await postJson(INVENTORY_API_URL, {
+        name: p.name,
+        category: p.category,
+        unit: p.unit,
+        quantityDelta: Number(p.quantity),
+        lowStockThreshold: p.threshold,
+      });
+    }
+  } else if (h.action === "expense_add") {
+    const list = (await apiFetch(EXPENSES_API_URL).then((r) => r.json())).expenses || [];
+    const target =
+      list.find((x) => x.id === p.id) ||
+      list.filter((x) => x.description === p.description && Number(x.amount) === Number(p.amount) && x.date === p.date).sort((a, b) => b.id - a.id)[0];
+    if (!target) throw new Error("That expense was already deleted.");
+    await postJson(EXPENSES_API_URL, { action: "delete", id: target.id });
+  } else if (h.action === "expense_delete") {
+    await postJson(EXPENSES_API_URL, { action: "add", description: p.description, category: p.category, amount: Number(p.amount), date: p.date });
+  } else {
+    throw new Error("This action can't be undone.");
+  }
+  await postJson(HISTORY_MARK_URL, { id: h.id });
+}
+
+function HistoryTab({ notify }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [filter, setFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [confirm, setConfirm] = useState(null);
+  const [working, setWorking] = useState(false);
+
+  async function load({ silent = false } = {}) {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
+    try {
+      const res = await apiFetch(HISTORY_URL);
+      const data = await res.json();
+      setRows(Array.isArray(data.history) ? data.history : []);
+      setError(null);
+    } catch {
+      if (!silent) setError("Couldn't load the history. Check if the n8n workflow is active.");
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }
+  useEffect(() => {
+    load();
+  }, []);
+  useAutoRefresh(load);
+
+  const shown = rows.filter((h) => {
+    if (filter !== "all" && HISTORY_LABELS[h.action]?.filter !== filter) return false;
+    const q = query.trim().toLowerCase();
+    return !q || `${h.summary} ${h.target}`.toLowerCase().includes(q);
+  });
+
+  async function doUndo() {
+    if (!confirm) return;
+    setWorking(true);
+    try {
+      await undoEntry(confirm);
+      notify("Undone — the change was reversed");
+      setConfirm(null);
+      await load();
+    } catch (err) {
+      notify(err.message || "Couldn't undo that change.", "error");
+      setConfirm(null);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  const filters = [
+    ["all", "All"],
+    ["stock", "Stock"],
+    ["expenses", "Expenses"],
+    ["reset", "Reset"],
+  ];
+
+  return (
+    <div className="space-y-4 animate-fade-in">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-neutral-900 tracking-tight">Activity History</h2>
+          <p className="text-xs text-neutral-400">
+            Everything done in the ledger. Made a mistake? Press Undo to put it back.
+          </p>
+        </div>
+        <button
+          onClick={() => load()}
+          className="flex items-center gap-1.5 rounded-xl border border-neutral-200/80 bg-white text-xs font-semibold text-neutral-700 px-3.5 py-2 hover:bg-neutral-50 shadow-sm transition-all self-start"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          Refresh
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {filters.map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setFilter(key)}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold border transition-all ${
+              filter === key ? "bg-neutral-900 text-white border-neutral-900" : "bg-white text-neutral-600 border-neutral-200 hover:border-neutral-300"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+        <div className="relative ml-auto">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search history…"
+            className="rounded-xl border border-neutral-200 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-neutral-900 w-52"
+          />
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-neutral-200/80 bg-white shadow-subtle overflow-hidden">
+        <div className="overflow-x-auto custom-scrollbar">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-neutral-100 bg-neutral-50/60 text-neutral-400 uppercase tracking-wider font-semibold">
+                <th className="text-left px-5 py-3.5">When</th>
+                <th className="text-left px-4 py-3.5">Action</th>
+                <th className="text-left px-4 py-3.5">Details</th>
+                <th className="text-left px-4 py-3.5">By</th>
+                <th className="text-left px-4 py-3.5">Status</th>
+                <th className="text-right px-5 py-3.5">Undo</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100">
+              {loading && (
+                <tr>
+                  <td colSpan={6} className="text-center py-12 text-neutral-400">
+                    Loading history...
+                  </td>
+                </tr>
+              )}
+              {!loading && error && (
+                <tr>
+                  <td colSpan={6} className="text-center py-12 text-rose-500 font-medium">
+                    {error}
+                  </td>
+                </tr>
+              )}
+              {!loading && !error && shown.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="text-center py-12 text-neutral-400">
+                    No activity yet. Adding stock or expenses will show up here.
+                  </td>
+                </tr>
+              )}
+              {!loading &&
+                !error &&
+                shown.map((h) => {
+                  const meta = HISTORY_LABELS[h.action] || { label: h.action, tone: "bg-neutral-100 text-neutral-600 border-neutral-200" };
+                  const canUndo = HISTORY_UNDOABLE.includes(h.action) && !h.undone;
+                  return (
+                    <tr key={h.id} className={`hover:bg-neutral-50/60 transition-colors ${h.undone ? "opacity-60" : ""}`}>
+                      <td className="px-5 py-3.5 text-neutral-500 whitespace-nowrap font-mono-num">{formatManila(h.at)}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        <span className={`inline-flex items-center rounded-full border text-[11px] font-semibold px-2.5 py-0.5 ${meta.tone}`}>
+                          {meta.label}
+                        </span>
+                      </td>
+                      <td className={`px-4 py-3.5 text-neutral-800 ${h.undone ? "line-through" : ""}`}>{h.summary}</td>
+                      <td className="px-4 py-3.5 text-neutral-500 whitespace-nowrap">{h.by}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        {h.undone ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-500">
+                            <RotateCcw className="h-3 w-3" /> Undone {h.undoneAt ? formatManila(h.undoneAt) : ""}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-emerald-600">Active</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        {canUndo ? (
+                          <button
+                            onClick={() => setConfirm(h)}
+                            className="inline-flex items-center gap-1 text-neutral-700 hover:text-black font-semibold text-[11px] bg-neutral-100 hover:bg-neutral-200 px-2.5 py-1 rounded-lg transition-colors"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Undo
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-neutral-300" title={h.undone ? "Already undone" : "Can't be undone"}>
+                            <Lock className="h-3 w-3" />
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {confirm && (
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-5 my-auto">
+            <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Undo this change?</h3>
+            <p className="text-xs text-neutral-600 mt-2">{confirm.summary}</p>
+            <p className="text-[11px] text-neutral-400 mt-2">
+              {confirm.action === "stock_add" && "The quantity that was added will be taken back out."}
+              {confirm.action === "stock_delete" && "The item will be put back with the stock it had."}
+              {confirm.action === "expense_add" && "The expense will be removed."}
+              {confirm.action === "expense_delete" && "The expense will be added back."}
+            </p>
+            <div className="flex items-center gap-2 pt-4">
+              <button
+                onClick={() => setConfirm(null)}
+                className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={doUndo}
+                disabled={working}
+                className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
+              >
+                {working ? "Undoing..." : "Yes, undo"}
               </button>
             </div>
           </div>
@@ -1670,6 +2003,22 @@ function ExpensesTab({ notify }) {
       });
       const data = await res.json().catch(() => null);
       if (!data?.success) throw new Error();
+      const added = { description: form.description.trim(), category: form.category, amount: Number(form.amount), date: form.date };
+      // The add call doesn't return the new row's id, so look it up (newest match) to make undo exact.
+      apiFetch(EXPENSES_API_URL)
+        .then((r) => r.json())
+        .then((list) => {
+          const match = (list.expenses || [])
+            .filter((x) => x.description === added.description && x.category === added.category && Number(x.amount) === added.amount && x.date === added.date)
+            .sort((a, b) => b.id - a.id)[0];
+          return logHistory({
+            action: "expense_add",
+            target: added.description,
+            summary: `Added expense “${added.description}” — ₱${peso(added.amount)} (${added.category}, ${added.date})`,
+            payload: { ...added, id: match?.id ?? null },
+          });
+        })
+        .catch(() => {});
       setForm({ description: "", category: "Supplies", amount: "", date: todayManila() });
       setModalOpen(false);
       notify(`Expense saved — ₱${peso(form.amount)}`);
@@ -1691,6 +2040,15 @@ function ExpensesTab({ notify }) {
       });
       const data = await res.json().catch(() => null);
       if (!data?.success) throw new Error();
+      const gone = expenses.find((x) => x.id === id);
+      if (gone) {
+        logHistory({
+          action: "expense_delete",
+          target: gone.description,
+          summary: `Deleted expense “${gone.description}” — ₱${peso(gone.amount)} (${gone.category}, ${gone.date})`,
+          payload: { description: gone.description, category: gone.category, amount: Number(gone.amount), date: gone.date },
+        });
+      }
       setConfirmDeleteId(null);
       notify("Expense deleted");
       await load();
@@ -2689,6 +3047,12 @@ export default function LedgerDashboard() {
         return;
       }
 
+      await logHistory({
+        action: "reset",
+        target: "All data",
+        summary: `Reset all data (${allOrders.length} orders, ${allShifts.length} shifts, ${allInventory.length} stock items, ${allExpenses.length} expenses). A backup PDF was downloaded.`,
+        payload: { orders: allOrders.length, shifts: allShifts.length, inventory: allInventory.length, expenses: allExpenses.length },
+      });
       window.location.reload();
     } catch (err) {
       setResetError("An error occurred while resetting. Please try again.");
@@ -2881,6 +3245,17 @@ export default function LedgerDashboard() {
               <ReceiptText className="h-3.5 w-3.5" />
               Expenses
             </button>
+            <button
+              onClick={() => setActiveTab("history")}
+              className={`flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl transition-all ${
+                activeTab === "history"
+                  ? "bg-white text-neutral-900 shadow-sm"
+                  : "text-neutral-500 hover:text-neutral-900"
+              }`}
+            >
+              <HistoryIcon className="h-3.5 w-3.5" />
+              History
+            </button>
           </div>
         </div>
 
@@ -2893,6 +3268,8 @@ export default function LedgerDashboard() {
           <StaffTab />
         ) : activeTab === "expenses" ? (
           <ExpensesTab notify={notify} />
+        ) : activeTab === "history" ? (
+          <HistoryTab notify={notify} />
         ) : (
           /* Orders Ledger Tab */
           <div className="space-y-5 animate-fade-in">
