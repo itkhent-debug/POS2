@@ -10,6 +10,7 @@ import {
   Printer,
   Banknote,
   Smartphone,
+  Lock,
   Coffee,
   CupSoda,
   Sandwich,
@@ -1281,7 +1282,7 @@ export default function PosApp() {
                   }}
                   className={`group relative text-left bg-white rounded-2xl border p-3.5 flex flex-col justify-between transition-all duration-200 ${
                     block
-                      ? "opacity-55 grayscale cursor-not-allowed"
+                      ? "cursor-not-allowed [&>*:not(.stock-badge)]:opacity-50 [&>*:not(.stock-badge)]:grayscale"
                       : "hover:shadow-md hover:border-neutral-300 active:scale-[0.99]"
                   } ${
                     inCartQty > 0
@@ -1290,7 +1291,8 @@ export default function PosApp() {
                   }`}
                 >
                   {block && (
-                    <span className="absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-full bg-rose-600 text-white text-[11px] font-bold shadow-md">
+                    <span className="stock-badge absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600 text-white text-[11px] font-bold shadow-md">
+                      <Lock className="h-3 w-3" />
                       {block.left <= 0 ? "Out of stock" : "Low stock"}
                     </span>
                   )}
@@ -1355,7 +1357,7 @@ export default function PosApp() {
                             : "bg-neutral-100 text-neutral-600 group-hover:bg-neutral-900 group-hover:text-white"
                       }`}
                     >
-                      <Plus className="h-4 w-4" />
+                      {block ? <Lock className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
                     </div>
                   </div>
                 </button>
@@ -1703,7 +1705,10 @@ export default function PosApp() {
                           : "border-neutral-200 bg-neutral-50/60 text-neutral-700 hover:border-neutral-300"
                       }`}
                     >
-                      <div className="text-xs font-bold">{s.label}</div>
+                      <div className="text-xs font-bold inline-flex items-center justify-center gap-1">
+                        {sizeBlock && <Lock className="h-3 w-3" />}
+                        {s.label}
+                      </div>
                       <div className={`font-mono-num text-[11px] font-semibold mt-0.5 ${active ? "text-neutral-300" : "text-neutral-500"}`}>
                         ₱{money(variantModal.product.price + s.extra)}
                       </div>

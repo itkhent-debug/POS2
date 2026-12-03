@@ -1438,10 +1438,12 @@ function InventoryTab() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-neutral-600 mb-1 block">Category</label>
+                  <div className="relative">
+                  <Lock className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-500" />
                   <select
                     value={catalogItem?.category || ""}
                     disabled
-                    title="Fixed for each item"
+                    title="Locked: fixed for each item"
                     className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-1.5 text-xs text-neutral-600 outline-none"
                   >
                     <option value="">—</option>
@@ -1451,13 +1453,16 @@ function InventoryTab() {
                       </option>
                     ))}
                   </select>
+                  </div>
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-neutral-600 mb-1 block">Unit</label>
+                  <div className="relative">
+                  <Lock className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-500" />
                   <select
                     value={catalogItem?.unit || ""}
                     disabled
-                    title="Fixed for each item"
+                    title="Locked: fixed for each item"
                     className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-1.5 text-xs text-neutral-600 outline-none"
                   >
                     <option value="">—</option>
@@ -1467,6 +1472,7 @@ function InventoryTab() {
                       </option>
                     ))}
                   </select>
+                  </div>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -1510,7 +1516,15 @@ function InventoryTab() {
                   disabled={saving || !catalogItem || !(Number(form.quantity) > 0)}
                   className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
                 >
-                  {saving ? "Saving..." : "Save Stock"}
+                  {saving ? (
+                    "Saving..."
+                  ) : !catalogItem || !(Number(form.quantity) > 0) ? (
+                    <span className="inline-flex items-center justify-center gap-1.5">
+                      <Lock className="h-3 w-3" /> Save Stock
+                    </span>
+                  ) : (
+                    "Save Stock"
+                  )}
                 </button>
               </div>
             </form>
