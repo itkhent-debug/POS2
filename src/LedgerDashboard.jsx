@@ -1,7 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { apiFetch, N8N_WEBHOOK_BASE } from "./apiFetch";
-import { recipeGuide, STOCK_CATALOG, STOCK_CATEGORIES, STOCK_UNITS, normName } from "./stock";
+import { recipeGuide, STOCK_CATALOG, STOCK_CATEGORIES, STOCK_UNITS, PRODUCT_CATEGORIES, normName } from "./stock";
+import BrandLogo from "./BrandLogo";
+import { staffHash } from "./hash";
 import {
   Search,
   Download,
@@ -41,9 +43,12 @@ import {
   RotateCcw,
   History as HistoryIcon,
 } from "lucide-react";
-import logo from "./assets/logo.jpg";
 
 const INVENTORY_API_URL = `${N8N_WEBHOOK_BASE}/pos-inventory`;
+const PRODUCTS_API_URL = `${N8N_WEBHOOK_BASE}/pos-products`;
+const PRODUCT_ADD_URL = `${N8N_WEBHOOK_BASE}/pos-product-add`;
+const PRODUCT_DELETE_URL = `${N8N_WEBHOOK_BASE}/pos-product-delete`;
+const STAFF_API_URL = `${N8N_WEBHOOK_BASE}/pos-staff`;
 const HISTORY_URL = `${N8N_WEBHOOK_BASE}/pos-history`;
 const HISTORY_LOG_URL = `${N8N_WEBHOOK_BASE}/pos-history-log`;
 const HISTORY_MARK_URL = `${N8N_WEBHOOK_BASE}/pos-history-mark`;
@@ -1088,11 +1093,7 @@ function LoginScreen({ onLogin }) {
         <div className="rounded-3xl border border-neutral-200/80 bg-white/90 backdrop-blur-xl shadow-xl p-8 animate-fade-in">
           <div className="flex flex-col items-center text-center mb-6">
             <div className="relative mb-4">
-              <img
-                src={logo}
-                alt="Cafe Brewm"
-                className="h-16 w-16 rounded-full object-cover ring-4 ring-neutral-100 shadow-sm"
-              />
+              <BrandLogo size={80} />
               <span className="absolute -bottom-1 -right-1 bg-neutral-900 text-white p-1 rounded-full text-[10px] shadow-sm">
                 <Lock className="h-3 w-3" />
               </span>
@@ -1430,8 +1431,8 @@ function InventoryTab() {
         </summary>
         <p className="text-xs text-neutral-500 mt-2 mb-3">
           Every sale in the POS deducts the ingredients below (per serving, 12oz; 16oz uses 1.5x and 24oz uses 2x, cups stay 1).
-          Only items that exist in this inventory under one of the accepted names are tracked. When an item reaches its low-stock level,
-          the products that need it are disabled in the POS.
+          Each item must exist in this inventory under one of the accepted names. When an item reaches its low-stock level, is used up,
+          or is deleted, the products that need it are disabled in the POS until it is added or restocked again.
         </p>
         <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full text-xs">
@@ -1617,14 +1618,575 @@ function InventoryTab() {
   );
 }
 
+// Shrinks a chosen picture to a small JPEG (max 480px) so it stays light to store and to load in the POS.
+function resizeImage(file, max = 480) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("That file isn't a picture."));
+    };
+    img.src = url;
+  });
+}
+
+function ProductsTab({ notify }) {
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({ name: "", category: PRODUCT_CATEGORIES[0], price: "", image: "" });
+  const [formError, setFormError] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  async function load({ silent = false } = {}) {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
+    try {
+      const res = await apiFetch(PRODUCTS_API_URL);
+      const data = await res.json();
+      setProducts(Array.isArray(data.products) ? data.products : []);
+      setError(null);
+    } catch {
+      if (!silent) setError("Couldn't load products. Check if the n8n workflow is active.");
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }
+  useEffect(() => {
+    load();
+  }, []);
+  useAutoRefresh(load);
+
+  function openAdd() {
+    setForm({ name: "", category: PRODUCT_CATEGORIES[0], price: "", image: "" });
+    setFormError("");
+    setModalOpen(true);
+  }
+
+  async function pickImage(file) {
+    if (!file) return;
+    try {
+      setForm((f) => ({ ...f, image: "" }));
+      const image = await resizeImage(file);
+      setForm((f) => ({ ...f, image }));
+      setFormError("");
+    } catch (err) {
+      setFormError(err.message);
+    }
+  }
+
+  const priceNum = Number(form.price);
+  const formOk = form.name.trim().length >= 2 && priceNum > 0 && PRODUCT_CATEGORIES.includes(form.category);
+
+  async function handleAdd(e) {
+    e.preventDefault();
+    if (!formOk || saving) return;
+    setSaving(true);
+    try {
+      const data = await postJson(PRODUCT_ADD_URL, { name: form.name.trim(), category: form.category, price: priceNum, image: form.image });
+      logHistory({
+        action: "product_add",
+        target: form.name.trim(),
+        summary: `Added product “${form.name.trim()}” — ₱${peso(priceNum)} (${form.category})`,
+        payload: { rowId: data.rowId, name: form.name.trim(), category: form.category, price: priceNum },
+      });
+      setModalOpen(false);
+      notify(`Added ${form.name.trim()} to the POS menu`);
+      await load();
+    } catch (err) {
+      setFormError(err.message || "Couldn't save the product.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await postJson(PRODUCT_DELETE_URL, { rowId: deleteTarget.rowId });
+      logHistory({
+        action: "product_delete",
+        target: deleteTarget.name,
+        summary: `Deleted product “${deleteTarget.name}” (${deleteTarget.category}, ₱${peso(deleteTarget.price)})`,
+        payload: { rowId: deleteTarget.rowId, name: deleteTarget.name, category: deleteTarget.category, price: deleteTarget.price },
+      });
+      notify("Product deleted");
+      setDeleteTarget(null);
+      await load();
+    } catch {
+      notify("Couldn't delete the product.", "error");
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4 animate-fade-in">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-neutral-900 tracking-tight">Menu Products</h2>
+          <p className="text-xs text-neutral-400">
+            Products you add here appear on the POS menu within a few seconds. The built-in menu isn't listed.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => load()}
+            className="flex items-center gap-1.5 rounded-xl border border-neutral-200/80 bg-white text-xs font-semibold text-neutral-700 px-3.5 py-2 hover:bg-neutral-50 shadow-sm transition-all"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+          <button
+            onClick={openAdd}
+            className="flex items-center gap-1.5 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-semibold px-4 py-2 shadow-sm transition-all"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Product
+          </button>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-neutral-200/80 bg-white shadow-subtle overflow-hidden">
+        <div className="overflow-x-auto custom-scrollbar">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-neutral-100 bg-neutral-50/60 text-neutral-400 uppercase tracking-wider font-semibold">
+                <th className="text-left px-5 py-3.5">Picture</th>
+                <th className="text-left px-4 py-3.5">Name</th>
+                <th className="text-left px-4 py-3.5">Category</th>
+                <th className="text-left px-4 py-3.5">Price</th>
+                <th className="text-right px-5 py-3.5">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100">
+              {loading && (
+                <tr>
+                  <td colSpan={5} className="text-center py-12 text-neutral-400">Loading products...</td>
+                </tr>
+              )}
+              {!loading && error && (
+                <tr>
+                  <td colSpan={5} className="text-center py-12 text-rose-500 font-medium">{error}</td>
+                </tr>
+              )}
+              {!loading && !error && products.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="text-center py-12 text-neutral-400">
+                    No added products yet. Click "Add Product" to put a new item on the POS menu.
+                  </td>
+                </tr>
+              )}
+              {!loading &&
+                !error &&
+                products.map((p) => (
+                  <tr key={p.rowId} className="hover:bg-neutral-50/60 transition-colors">
+                    <td className="px-5 py-2.5">
+                      {p.image ? (
+                        <img src={p.image} alt={p.name} className="h-11 w-11 rounded-lg object-cover border border-neutral-200" />
+                      ) : (
+                        <div className="h-11 w-11 rounded-lg bg-neutral-100 flex items-center justify-center text-neutral-400">
+                          <Coffee className="h-5 w-5" />
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 font-semibold text-neutral-900">{p.name}</td>
+                    <td className="px-4 py-2.5 text-neutral-500">{p.category}</td>
+                    <td className="px-4 py-2.5 font-mono-num font-bold text-neutral-900">₱{peso(p.price)}</td>
+                    <td className="px-5 py-2.5 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => setDeleteTarget(p)}
+                        className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-semibold text-[11px] bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg transition-colors"
+                      >
+                        <Trash2 className="h-3 w-3" /> Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {modalOpen && (
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-4 my-auto">
+            <div className="flex items-center justify-between mb-2.5">
+              <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Add Product</h3>
+              <button onClick={() => setModalOpen(false)} className="text-neutral-400 hover:text-neutral-800 p-1">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleAdd} className="space-y-2.5">
+              <div>
+                <label className="text-xs font-semibold text-neutral-600 mb-1 block">Product name</label>
+                <input
+                  value={form.name}
+                  onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                  maxLength={60}
+                  placeholder="e.g. Hazelnut Latte"
+                  className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-neutral-600 mb-1 block">Category</label>
+                  <select
+                    value={form.category}
+                    onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
+                    className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                  >
+                    {PRODUCT_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-neutral-600 mb-1 block">Price (₱)</label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={form.price}
+                    onChange={(e) => setForm((f) => ({ ...f, price: e.target.value }))}
+                    placeholder="0.00"
+                    className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-neutral-600 mb-1 block">Picture (optional)</label>
+                <div className="flex items-center gap-3">
+                  {form.image ? (
+                    <img src={form.image} alt="Preview" className="h-14 w-14 rounded-lg object-cover border border-neutral-200" />
+                  ) : (
+                    <div className="h-14 w-14 rounded-lg bg-neutral-100 flex items-center justify-center text-neutral-300">
+                      <Coffee className="h-6 w-6" />
+                    </div>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => pickImage(e.target.files?.[0])}
+                    className="text-[11px] text-neutral-500 file:mr-2 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-1.5 file:text-[11px] file:font-semibold file:text-neutral-700 hover:file:bg-neutral-200"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-neutral-400">
+                Sizes and stock rules follow the category (for example, Milk Tea uses cups, lids, straws, milk and tea powder).
+              </p>
+              {formError && <p className="text-[11px] text-rose-500">{formError}</p>}
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || !formOk}
+                  className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
+                >
+                  {saving ? "Saving..." : "Save Product"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </ModalPortal>
+      )}
+
+      {deleteTarget && (
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-5 my-auto">
+            <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Delete {deleteTarget.name}?</h3>
+            <p className="text-xs text-neutral-500 mt-2">It will disappear from the POS menu. Past orders stay in the ledger.</p>
+            <div className="flex items-center gap-2 pt-4">
+              <button
+                onClick={() => setDeleteTarget(null)}
+                className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDelete}
+                disabled={deleting}
+                className="flex-1 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
+              >
+                {deleting ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+    </div>
+  );
+}
+
+async function staffAdmin(body) {
+  const res = await apiFetch(STAFF_API_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => null);
+  if (!data) throw new Error("The server didn't answer.");
+  return data;
+}
+
+function AccountsTab({ notify }) {
+  const [accounts, setAccounts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [form, setForm] = useState({ name: "", password: "" });
+  const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resetPw, setResetPw] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [working, setWorking] = useState(false);
+
+  async function load({ silent = false } = {}) {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
+    try {
+      const data = await staffAdmin({ action: "list" });
+      setAccounts(Array.isArray(data.accounts) ? data.accounts : []);
+      setError(null);
+    } catch {
+      if (!silent) setError("Couldn't load the accounts. Check if the n8n workflow is active.");
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }
+  useEffect(() => {
+    load();
+  }, []);
+  useAutoRefresh(load);
+
+  async function handleAdd(e) {
+    e.preventDefault();
+    const name = form.name.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{2,23}$/.test(name)) return setFormError("Username must be 3-24 letters or numbers.");
+    if (form.password.length < 6) return setFormError("Password must be at least 6 characters.");
+    setSaving(true);
+    setFormError("");
+    try {
+      const data = await staffAdmin({ action: "add", name, hash: staffHash(name, form.password) });
+      if (!data.success) return setFormError(data.message || "Couldn't create the account.");
+      logHistory({ action: "account_add", target: name, summary: `Created staff account “${name}”`, payload: { name } });
+      notify(`Account created for ${name}`);
+      setForm({ name: "", password: "" });
+      await load();
+    } catch {
+      setFormError("Couldn't reach the server. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleReset() {
+    if (!resetTarget) return;
+    if (resetPw.length < 6) return notify("Password must be at least 6 characters.", "error");
+    setWorking(true);
+    try {
+      const data = await staffAdmin({ action: "reset", name: resetTarget.name, hash: staffHash(resetTarget.name, resetPw) });
+      if (!data.success) throw new Error(data.message);
+      logHistory({ action: "account_reset", target: resetTarget.name, summary: `Reset the password of “${resetTarget.name}”`, payload: { name: resetTarget.name } });
+      notify(`Password reset for ${resetTarget.name}`);
+      setResetTarget(null);
+      setResetPw("");
+    } catch (err) {
+      notify(err.message || "Couldn't reset the password.", "error");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!deleteTarget) return;
+    setWorking(true);
+    try {
+      const data = await staffAdmin({ action: "delete", name: deleteTarget.name });
+      if (!data.success) throw new Error(data.message);
+      logHistory({ action: "account_delete", target: deleteTarget.name, summary: `Deleted staff account “${deleteTarget.name}”`, payload: { name: deleteTarget.name } });
+      notify(`Account ${deleteTarget.name} deleted`);
+      setDeleteTarget(null);
+      await load();
+    } catch (err) {
+      notify(err.message || "Couldn't delete the account.", "error");
+      setDeleteTarget(null);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  const inputCls = "w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors";
+
+  return (
+    <div className="space-y-4 animate-fade-in">
+      <div>
+        <h2 className="text-base font-bold text-neutral-900 tracking-tight">Staff Accounts</h2>
+        <p className="text-xs text-neutral-400">
+          Create a login for a new hire. Staff can also create their own account or change their password on the POS login screen.
+        </p>
+      </div>
+
+      <form onSubmit={handleAdd} className="rounded-2xl border border-neutral-200/80 bg-white shadow-subtle p-4">
+        <h3 className="text-sm font-bold text-neutral-900 tracking-tight mb-2.5">Add account</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-3 items-end">
+          <div>
+            <label className="text-xs font-semibold text-neutral-600 mb-1 block">Username</label>
+            <input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. Pedro" className={inputCls} />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-neutral-600 mb-1 block">Password</label>
+            <input type="password" value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder="At least 6 characters" className={inputCls} />
+          </div>
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold px-5 py-2 transition-colors"
+          >
+            {saving ? "Creating..." : "Create account"}
+          </button>
+        </div>
+        {formError && <p className="text-[11px] text-rose-500 mt-2">{formError}</p>}
+      </form>
+
+      <div className="rounded-2xl border border-neutral-200/80 bg-white shadow-subtle overflow-hidden">
+        <div className="overflow-x-auto custom-scrollbar">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-neutral-100 bg-neutral-50/60 text-neutral-400 uppercase tracking-wider font-semibold">
+                <th className="text-left px-5 py-3.5">Username</th>
+                <th className="text-left px-4 py-3.5">Created</th>
+                <th className="text-right px-5 py-3.5">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100">
+              {loading && (
+                <tr>
+                  <td colSpan={3} className="text-center py-12 text-neutral-400">Loading accounts...</td>
+                </tr>
+              )}
+              {!loading && error && (
+                <tr>
+                  <td colSpan={3} className="text-center py-12 text-rose-500 font-medium">{error}</td>
+                </tr>
+              )}
+              {!loading && !error && accounts.length === 0 && (
+                <tr>
+                  <td colSpan={3} className="text-center py-12 text-neutral-400">No staff accounts yet.</td>
+                </tr>
+              )}
+              {!loading &&
+                !error &&
+                accounts.map((a) => (
+                  <tr key={a.name} className="hover:bg-neutral-50/60 transition-colors">
+                    <td className="px-5 py-3 font-semibold text-neutral-900">{a.name}</td>
+                    <td className="px-4 py-3 text-neutral-500 whitespace-nowrap">{formatManila(a.createdAt)}</td>
+                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => {
+                          setResetTarget(a);
+                          setResetPw("");
+                        }}
+                        className="inline-flex items-center gap-1 text-neutral-700 hover:text-black font-semibold text-[11px] bg-neutral-100 hover:bg-neutral-200 px-2.5 py-1 rounded-lg transition-colors"
+                      >
+                        <Lock className="h-3 w-3" /> Reset password
+                      </button>
+                      <button
+                        onClick={() => setDeleteTarget(a)}
+                        className="ml-1.5 inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-semibold text-[11px] bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg transition-colors"
+                      >
+                        <Trash2 className="h-3 w-3" /> Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {resetTarget && (
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-5 my-auto">
+            <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Reset password for {resetTarget.name}</h3>
+            <div className="mt-3">
+              <label className="text-xs font-semibold text-neutral-600 mb-1 block">New password</label>
+              <input type="password" value={resetPw} onChange={(e) => setResetPw(e.target.value)} placeholder="At least 6 characters" className={inputCls} autoFocus />
+            </div>
+            <div className="flex items-center gap-2 pt-4">
+              <button onClick={() => setResetTarget(null)} className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors">
+                Cancel
+              </button>
+              <button
+                onClick={handleReset}
+                disabled={working || resetPw.length < 6}
+                className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
+              >
+                {working ? "Saving..." : "Reset password"}
+              </button>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+
+      {deleteTarget && (
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-5 my-auto">
+            <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Delete account {deleteTarget.name}?</h3>
+            <p className="text-xs text-neutral-500 mt-2">They won't be able to sign in on the POS anymore. Their past shifts and orders stay in the ledger.</p>
+            <div className="flex items-center gap-2 pt-4">
+              <button onClick={() => setDeleteTarget(null)} className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors">
+                Cancel
+              </button>
+              <button
+                onClick={handleDelete}
+                disabled={working}
+                className="flex-1 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
+              >
+                {working ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+    </div>
+  );
+}
+
 const HISTORY_LABELS = {
   stock_add: { label: "Stock added", tone: "bg-emerald-50 text-emerald-700 border-emerald-200/60", filter: "stock" },
   stock_delete: { label: "Stock deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "stock" },
   expense_add: { label: "Expense added", tone: "bg-sky-50 text-sky-700 border-sky-200/60", filter: "expenses" },
   expense_delete: { label: "Expense deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "expenses" },
   reset: { label: "Data reset", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "reset" },
+  product_add: { label: "Product added", tone: "bg-emerald-50 text-emerald-700 border-emerald-200/60", filter: "products" },
+  product_delete: { label: "Product deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "products" },
+  account_add: { label: "Account added", tone: "bg-sky-50 text-sky-700 border-sky-200/60", filter: "accounts" },
+  account_reset: { label: "Password reset", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "accounts" },
+  account_delete: { label: "Account deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "accounts" },
 };
-const HISTORY_UNDOABLE = ["stock_add", "stock_delete", "expense_add", "expense_delete"];
+const HISTORY_UNDOABLE = ["stock_add", "stock_delete", "expense_add", "expense_delete", "product_add"];
 
 function formatManila(iso) {
   const d = new Date(iso);
@@ -1676,6 +2238,10 @@ async function undoEntry(h) {
     await postJson(EXPENSES_API_URL, { action: "delete", id: target.id });
   } else if (h.action === "expense_delete") {
     await postJson(EXPENSES_API_URL, { action: "add", description: p.description, category: p.category, amount: Number(p.amount), date: p.date });
+  } else if (h.action === "product_add") {
+    const list = (await apiFetch(PRODUCTS_API_URL).then((r) => r.json())).products || [];
+    if (!list.some((x) => x.rowId === p.rowId)) throw new Error("That product was already deleted.");
+    await postJson(PRODUCT_DELETE_URL, { rowId: p.rowId });
   } else {
     throw new Error("This action can't be undone.");
   }
@@ -1738,6 +2304,8 @@ function HistoryTab({ notify }) {
     ["all", "All"],
     ["stock", "Stock"],
     ["expenses", "Expenses"],
+    ["products", "Products"],
+    ["accounts", "Accounts"],
     ["reset", "Reset"],
   ];
 
@@ -1873,6 +2441,7 @@ function HistoryTab({ notify }) {
               {confirm.action === "stock_delete" && "The item will be put back with the stock it had."}
               {confirm.action === "expense_add" && "The expense will be removed."}
               {confirm.action === "expense_delete" && "The expense will be added back."}
+              {confirm.action === "product_add" && "The product will be removed from the POS menu."}
             </p>
             <div className="flex items-center gap-2 pt-4">
               <button
@@ -3088,7 +3657,7 @@ export default function LedgerDashboard() {
         {/* Modern Top Header */}
         <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-neutral-200/80 pb-5">
           <div className="flex items-center gap-3.5">
-            <img src={logo} alt="Cafe Brewm" className="h-10 w-10 rounded-full object-cover ring-2 ring-neutral-200 shadow-sm" />
+            <BrandLogo size={36} />
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="font-display text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight">Cafe Brewm</h1>
@@ -3188,8 +3757,8 @@ export default function LedgerDashboard() {
         )}
 
         {/* Modern Segmented Navigation Tabs */}
-        <div className="flex items-center justify-start">
-          <div className="inline-flex bg-neutral-200/60 p-1 rounded-2xl gap-1">
+        <div className="flex items-center justify-start overflow-x-auto custom-scrollbar">
+          <div className="inline-flex bg-neutral-200/60 p-1 rounded-2xl gap-1 whitespace-nowrap">
             <button
               onClick={() => setActiveTab("overview")}
               className={`flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl transition-all ${
@@ -3256,6 +3825,28 @@ export default function LedgerDashboard() {
               <HistoryIcon className="h-3.5 w-3.5" />
               History
             </button>
+            <button
+              onClick={() => setActiveTab("products")}
+              className={`flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl transition-all ${
+                activeTab === "products"
+                  ? "bg-white text-neutral-900 shadow-sm"
+                  : "text-neutral-500 hover:text-neutral-900"
+              }`}
+            >
+              <Coffee className="h-3.5 w-3.5" />
+              Products
+            </button>
+            <button
+              onClick={() => setActiveTab("accounts")}
+              className={`flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl transition-all ${
+                activeTab === "accounts"
+                  ? "bg-white text-neutral-900 shadow-sm"
+                  : "text-neutral-500 hover:text-neutral-900"
+              }`}
+            >
+              <UserCheck className="h-3.5 w-3.5" />
+              Accounts
+            </button>
           </div>
         </div>
 
@@ -3270,6 +3861,10 @@ export default function LedgerDashboard() {
           <ExpensesTab notify={notify} />
         ) : activeTab === "history" ? (
           <HistoryTab notify={notify} />
+        ) : activeTab === "products" ? (
+          <ProductsTab notify={notify} />
+        ) : activeTab === "accounts" ? (
+          <AccountsTab notify={notify} />
         ) : (
           /* Orders Ledger Tab */
           <div className="space-y-5 animate-fade-in">

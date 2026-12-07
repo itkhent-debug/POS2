@@ -29,13 +29,19 @@ import {
   Sparkles,
   ShoppingBag,
 } from "lucide-react";
-import logo from "./assets/logo.jpg";
+import BrandLogo from "./BrandLogo";
+import { staffHash } from "./hash";
 import { cartUsage, stockBlock, stockUseFor } from "./stock";
 
-const STAFF_ACCOUNTS = [
-  { name: "Juan", password: "juan123" },
-  { name: "Maria", password: "maria123" },
-];
+const STAFF_API_URL = `${N8N_WEBHOOK_BASE}/pos-staff`;
+const STAFF_CACHE_KEY = "cafe-brewm-staff-cache";
+const PRODUCTS_API_URL = `${N8N_WEBHOOK_BASE}/pos-products`;
+const PRODUCTS_REFRESH_MS = 30000;
+const CATEGORY_ICONS = {
+  Espresso: Coffee, "Non-Coffee": CupSoda, Refreshers: GlassWater, Blended: CupSoda, "Iced Coffee": CupSoda,
+  "Milk Tea": CupSoda, "Fruit Tea": GlassWater, Frappe: CupSoda, Pasta: Utensils, "Chicken Wings": Drumstick,
+  Burger: Sandwich, Nachos: Flame, Waffle: Cake,
+};
 const CLOCKIN_URL = `${N8N_WEBHOOK_BASE}/pos-clockin`;
 const CLOCKOUT_URL = `${N8N_WEBHOOK_BASE}/pos-clockout`;
 const SHIFTS_API_URL = `${N8N_WEBHOOK_BASE}/pos-shifts`;
@@ -129,11 +135,9 @@ const PRODUCTS = [
   { id: 57, name: "Biscoff Waffle", category: "Waffle", price: 150, icon: Cake },
 
   // Iced Coffee
-  { id: 58, name: "Cafe Latte (Iced)", category: "Iced Coffee", price: 49, icon: CupSoda },
   { id: 59, name: "Cafe Mocha", category: "Iced Coffee", price: 49, icon: CupSoda },
   { id: 60, name: "Caramel Latte", category: "Iced Coffee", price: 49, icon: CupSoda },
   { id: 61, name: "Vanilla Latte", category: "Iced Coffee", price: 49, icon: CupSoda },
-  { id: 62, name: "Spanish Latte (Iced)", category: "Iced Coffee", price: 49, icon: CupSoda },
 
   // Milk Tea
   { id: 63, name: "Chocolate Milk Tea", category: "Milk Tea", price: 49, icon: CupSoda },
@@ -249,10 +253,35 @@ function money(n) {
   return Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+async function staffCall(body) {
+  let res;
+  try {
+    res = await apiFetch(STAFF_API_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  } catch {
+    throw Object.assign(new Error("Network error"), { network: true });
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw Object.assign(new Error("Server error"), { network: true });
+  return data;
+}
+
+function readStaffCache() {
+  try {
+    return JSON.parse(localStorage.getItem(STAFF_CACHE_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
 function StaffLoginScreen({ onLogin }) {
+  const [mode, setMode] = useState("login"); // login | register | password
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
   const [onDuty, setOnDuty] = useState([]);
 
   useEffect(() => {
@@ -267,33 +296,120 @@ function StaffLoginScreen({ onLogin }) {
       .catch(() => {});
   }, []);
 
-  function handleSubmit(e) {
+  function switchMode(next) {
+    setMode(next);
+    setError("");
+    setNotice("");
+    setPassword("");
+    setNewPassword("");
+    setConfirm("");
+  }
+
+  async function handleSubmit(e) {
     e.preventDefault();
-    const match = STAFF_ACCOUNTS.find(
-      (s) => s.name.toLowerCase() === name.trim().toLowerCase() && s.password === password
-    );
-    if (match) {
-      setError("");
-      onLogin(match.name, onDuty.includes(match.name));
-    } else {
-      setError("Incorrect username or password. Please try again.");
+    if (busy) return;
+    const user = name.trim();
+    setError("");
+    setNotice("");
+
+    if (mode === "register") {
+      if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{2,23}$/.test(user)) return setError("Username must be 3-24 letters or numbers.");
+      if (password.length < 6) return setError("Password must be at least 6 characters.");
+      if (password !== confirm) return setError("The two passwords don't match.");
+      setBusy(true);
+      try {
+        const data = await staffCall({ action: "register", name: user, hash: staffHash(user, password) });
+        if (!data.success) return setError(data.message || "Couldn't create the account.");
+        setPassword("");
+        setConfirm("");
+        setMode("login");
+        setNotice(`Account created. Sign in as ${user}.`);
+      } catch {
+        setError("Can't reach the server. Check the internet and try again.");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (mode === "password") {
+      if (!user) return setError("Enter your username.");
+      if (newPassword.length < 6) return setError("The new password must be at least 6 characters.");
+      if (newPassword !== confirm) return setError("The two new passwords don't match.");
+      setBusy(true);
+      try {
+        const data = await staffCall({ action: "password", name: user, oldHash: staffHash(user, password), newHash: staffHash(user, newPassword) });
+        if (!data.success) return setError(data.message || "Couldn't change the password.");
+        const cache = readStaffCache();
+        delete cache[user.toLowerCase()];
+        try {
+          localStorage.setItem(STAFF_CACHE_KEY, JSON.stringify(cache));
+        } catch {
+          // ignore
+        }
+        setPassword("");
+        setNewPassword("");
+        setConfirm("");
+        setMode("login");
+        setNotice("Password changed. Sign in with your new password.");
+      } catch {
+        setError("Can't reach the server. Check the internet and try again.");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    // login
+    if (!user || !password) return setError("Enter your username and password.");
+    const hash = staffHash(user, password);
+    setBusy(true);
+    try {
+      const data = await staffCall({ action: "login", name: user, hash });
+      if (!data.success) return setError("Incorrect username or password. Please try again.");
+      try {
+        localStorage.setItem(STAFF_CACHE_KEY, JSON.stringify({ ...readStaffCache(), [data.name.toLowerCase()]: hash }));
+      } catch {
+        // ignore
+      }
+      onLogin(data.name, onDuty.some((n) => n.toLowerCase() === data.name.toLowerCase()));
+    } catch (err) {
+      // n8n unreachable: let a staff who has signed in on this device before keep working offline.
+      const cached = readStaffCache()[user.toLowerCase()];
+      if (err.network && cached && cached === hash) {
+        onLogin(user, onDuty.some((n) => n.toLowerCase() === user.toLowerCase()));
+      } else {
+        setError(err.network ? "Can't reach the server, and this device hasn't signed you in before." : "Something went wrong. Please try again.");
+      }
+    } finally {
+      setBusy(false);
     }
   }
 
+  const inputCls =
+    "w-full rounded-xl border border-neutral-200 bg-neutral-50/50 px-3.5 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400 outline-none transition-all focus:border-neutral-900 focus:bg-white focus:ring-2 focus:ring-neutral-900/10";
+  const title = mode === "register" ? "Create Account" : mode === "password" ? "Change Password" : "Staff Terminal Login";
+  const submitLabel =
+    mode === "register"
+      ? "Create Account"
+      : mode === "password"
+        ? "Change Password"
+        : onDuty.some((n) => n.toLowerCase() === name.trim().toLowerCase())
+          ? "Sign in & Resume Shift"
+          : "Sign in & Clock In";
+
   return (
-    <div className="min-h-screen w-full bg-[#f8f9fa] flex items-center justify-center px-4">
+    <div className="min-h-screen w-full bg-[#f8f9fa] flex items-center justify-center px-4 py-8">
       <div className="w-full max-w-sm">
         <div className="flex flex-col items-center mb-7">
           <div className="relative mb-3.5">
-            <div className="h-20 w-20 rounded-full overflow-hidden shadow-md ring-4 ring-white bg-white">
-              <img src={logo} alt="Cafe Brewm" className="h-full w-full object-cover scale-[1.06]" />
-            </div>
+            <BrandLogo size={80} />
             <span className="absolute bottom-0.5 right-0.5 h-3.5 w-3.5 rounded-full bg-emerald-500 ring-2 ring-white" />
           </div>
           <h1 className="text-2xl font-bold text-neutral-900 tracking-tight font-display">Cafe Brewm POS</h1>
-          <p className="text-xs text-neutral-500 font-medium tracking-wide uppercase mt-1">Staff Terminal Login</p>
+          <p className="text-xs text-neutral-500 font-medium tracking-wide uppercase mt-1">{title}</p>
 
-          {onDuty.length > 0 && (
+          {mode === "login" && onDuty.length > 0 && (
             <div className="mt-3.5 flex flex-wrap items-center justify-center gap-1.5 animate-fade-in">
               <span className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider mr-0.5">On duty now:</span>
               {onDuty.map((n) => (
@@ -318,43 +434,80 @@ function StaffLoginScreen({ onLogin }) {
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Juan or Maria"
+              placeholder={mode === "register" ? "Choose a username" : "e.g. Juan or Maria"}
               autoFocus
-              className="w-full rounded-xl border border-neutral-200 bg-neutral-50/50 px-3.5 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400 outline-none transition-all focus:border-neutral-900 focus:bg-white focus:ring-2 focus:ring-neutral-900/10"
+              className={inputCls}
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-neutral-700 mb-1.5 block">Password</label>
+            <label className="text-xs font-semibold text-neutral-700 mb-1.5 block">
+              {mode === "password" ? "Current Password" : "Password"}
+            </label>
             <input
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full rounded-xl border border-neutral-200 bg-neutral-50/50 px-3.5 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400 outline-none transition-all focus:border-neutral-900 focus:bg-white focus:ring-2 focus:ring-neutral-900/10"
+              className={inputCls}
             />
           </div>
+          {mode === "password" && (
+            <div>
+              <label className="text-xs font-semibold text-neutral-700 mb-1.5 block">New Password</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="At least 6 characters"
+                className={inputCls}
+              />
+            </div>
+          )}
+          {mode !== "login" && (
+            <div>
+              <label className="text-xs font-semibold text-neutral-700 mb-1.5 block">
+                {mode === "password" ? "Confirm New Password" : "Confirm Password"}
+              </label>
+              <input
+                type="password"
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                placeholder="Type it again"
+                className={inputCls}
+              />
+            </div>
+          )}
 
           {error && (
-            <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-xs text-red-600 font-medium">
-              {error}
-            </div>
+            <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-xs text-red-600 font-medium">{error}</div>
+          )}
+          {notice && (
+            <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5 text-xs text-emerald-700 font-medium">{notice}</div>
           )}
 
           <button
             type="submit"
-            className="w-full rounded-xl bg-neutral-900 hover:bg-black active:scale-[0.99] text-white text-sm font-semibold py-3 transition-all shadow-sm"
+            disabled={busy}
+            className="w-full rounded-xl bg-neutral-900 hover:bg-black active:scale-[0.99] disabled:bg-neutral-400 text-white text-sm font-semibold py-3 transition-all shadow-sm"
           >
-            {onDuty.some((n) => n.toLowerCase() === name.trim().toLowerCase())
-              ? "Sign in & Resume Shift"
-              : "Sign in & Clock In"}
+            {busy ? "Please wait…" : submitLabel}
           </button>
 
-          <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-[11px] text-neutral-400">
-            <span>Cafe Brewm Station 1</span>
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              Connected
-            </span>
+          <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-[11px] font-semibold text-neutral-500">
+            {mode === "login" ? (
+              <>
+                <button type="button" onClick={() => switchMode("register")} className="hover:text-neutral-900 underline-offset-2 hover:underline">
+                  Create account
+                </button>
+                <button type="button" onClick={() => switchMode("password")} className="hover:text-neutral-900 underline-offset-2 hover:underline">
+                  Change password
+                </button>
+              </>
+            ) : (
+              <button type="button" onClick={() => switchMode("login")} className="hover:text-neutral-900 underline-offset-2 hover:underline">
+                ← Back to sign in
+              </button>
+            )}
           </div>
         </form>
       </div>
@@ -541,7 +694,8 @@ export default function PosApp() {
   const [activeCategory, setActiveCategory] = useState("All Items");
   const [query, setQuery] = useState("");
   const [cart, setCart] = useState([]);
-  const [inventory, setInventory] = useState([]);
+  const [inventory, setInventory] = useState(null); // null = stock not loaded yet
+  const [customProducts, setCustomProducts] = useState([]);
   const [orderType, setOrderType] = useState("Pickup");
   const [discountPct, setDiscountPct] = useState(0);
   const [note, setNote] = useState("");
@@ -658,24 +812,56 @@ export default function PosApp() {
     return () => clearInterval(id);
   }, [authPhase]);
 
+  async function loadCustomProducts() {
+    try {
+      const res = await apiFetch(PRODUCTS_API_URL);
+      const data = await res.json();
+      if (Array.isArray(data?.products)) {
+        setCustomProducts(
+          data.products.map((p) => ({
+            id: p.id,
+            name: p.name,
+            category: p.category,
+            price: Number(p.price) || 0,
+            icon: CATEGORY_ICONS[p.category] || Coffee,
+            image: p.image || `/products/${p.id}.jpg`, // no picture: the missing file falls back to the category icon
+            custom: true,
+          }))
+        );
+      }
+    } catch {
+      // Keep the products we already have.
+    }
+  }
+
+  useEffect(() => {
+    if (authPhase !== "pos") return;
+    loadCustomProducts();
+    const id = setInterval(loadCustomProducts, PRODUCTS_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [authPhase]);
+
+  // Built-in menu plus the products the admin added in the Ledger.
+  const allProducts = useMemo(() => [...PRODUCTS, ...customProducts], [customProducts]);
+
   // Stock the cart already takes, so a product is blocked as soon as the cart would use up its stock.
-  const cartUse = useMemo(() => cartUsage(cart, PRODUCTS, inventory), [cart, inventory]);
+  const cartUse = useMemo(() => cartUsage(cart, allProducts, inventory), [cart, allProducts, inventory]);
 
   const categoryCounts = useMemo(() => {
-    const counts = { "All Items": PRODUCTS.length };
-    PRODUCTS.forEach((p) => {
+    const counts = { "All Items": allProducts.length };
+    allProducts.forEach((p) => {
       counts[p.category] = (counts[p.category] || 0) + 1;
     });
     return counts;
-  }, []);
+  }, [allProducts]);
 
   const filteredProducts = useMemo(() => {
-    return PRODUCTS.filter((p) => {
+    return allProducts.filter((p) => {
       const inCategory = activeCategory === "All Items" || p.category === activeCategory;
       const inQuery = p.name.toLowerCase().includes(query.trim().toLowerCase());
       return inCategory && inQuery;
     });
-  }, [activeCategory, query]);
+  }, [allProducts, activeCategory, query]);
 
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
   const discountAmount = subtotal * (discountPct / 100);
@@ -710,7 +896,7 @@ export default function PosApp() {
   function changeQty(id, delta) {
     if (delta > 0) {
       const line = cart.find((i) => i.id === id);
-      const product = line && PRODUCTS.find((p) => p.id === line.productId);
+      const product = line && allProducts.find((p) => p.id === line.productId);
       const block = product && stockBlock(product, line.size, inventory, cartUse);
       if (block) {
         showToast(`Not enough stock: ${block.item} is low (${block.left} ${block.unit} left).`, "error");
@@ -782,7 +968,7 @@ export default function PosApp() {
     // If the stock hasn't loaded yet (just logged in, or the network blipped), load it now so this
     // order still deducts its ingredients.
     let stock = inventory;
-    if (stock.length === 0) stock = (await loadInventory()) || [];
+    if (stock === null) stock = await loadInventory();
 
     const itemsCost = cart.reduce((sum, i) => sum + i.price * i.qty * COST_MARGIN, 0);
     const profit = (subtotal - itemsCost) * (1 - discountPct / 100);
@@ -806,7 +992,7 @@ export default function PosApp() {
       note,
       staffName: currentStaff,
       // Inventory to deduct for this order; n8n applies it once, after the order is saved.
-      stockUse: stockUseFor(cart, PRODUCTS, stock),
+      stockUse: stockUseFor(cart, allProducts, stock),
     };
 
     setOrderStatus("loading");
@@ -830,7 +1016,7 @@ export default function PosApp() {
     setOrderNumber((n) => Math.max(n, payload.orderNumber + 1));
     if (payload.stockUse.length > 0) {
       setInventory((prev) =>
-        prev.map((it) => {
+        (prev || []).map((it) => {
           const u = payload.stockUse.find((x) => x.name === it.name);
           return u ? { ...it, quantity: Math.max(0, Math.round((Number(it.quantity) - u.qty) * 10000) / 10000) } : it;
         })
@@ -939,9 +1125,7 @@ export default function PosApp() {
           {/* Brand Logo & Name */}
           <div className="flex items-center gap-2.5 shrink-0">
             <div className="relative">
-              <div className="h-9 w-9 rounded-full overflow-hidden shadow-sm ring-1 ring-neutral-200 bg-white">
-                <img src={logo} alt="Cafe Brewm" className="h-full w-full object-cover scale-[1.06]" />
-              </div>
+              <BrandLogo size={36} />
               <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
             </div>
             <div>

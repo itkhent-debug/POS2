@@ -75,29 +75,39 @@ function round(n) {
   return Math.round(n * 10000) / 10000;
 }
 
+// Categories a product can belong to (the POS tabs and the Ledger "add product" dropdown).
+export const PRODUCT_CATEGORIES = [
+  "Espresso", "Non-Coffee", "Refreshers", "Blended", "Iced Coffee", "Milk Tea", "Fruit Tea", "Frappe",
+  "Pasta", "Chicken Wings", "Burger", "Nachos", "Waffle",
+];
+
 function findInventoryItem(inventory, aliases, exactName) {
   const wanted = new Set([...(aliases || []).map(normName), ...(exactName ? [normName(exactName)] : [])]);
   return inventory.find((it) => wanted.has(normName(it.name)));
 }
 
 // What one line (product + size, qty servings) takes out of the inventory: [{ name, qty, item }].
-// Ingredients that are not in the inventory are ignored, so nothing is blocked until stock is added.
+// `inventory` is null until the stock has been loaded (nothing is blocked then). Once loaded, an
+// ingredient the recipe needs but the inventory doesn't have (never added, or deleted) comes back with
+// `item: null` and `missing: true`, so the product can't be sold until it is added again.
 export function usageFor(product, size, qty, inventory) {
-  if (!product || !Array.isArray(inventory) || inventory.length === 0) return [];
+  if (!product || !Array.isArray(inventory)) return [];
   const mult = SIZE_MULT[size] || 1;
   const use = new Map();
+  const missing = [];
   const add = (item, amount) => {
-    if (!item) return;
     use.set(item.name, { name: item.name, qty: round((use.get(item.name)?.qty || 0) + amount * qty), item });
   };
   for (const [key, amount] of recipeFor(product)) {
     const ing = ING[key];
-    add(findInventoryItem(inventory, ing.aliases), ing.scale ? amount * mult : amount);
+    const item = findInventoryItem(inventory, ing.aliases);
+    if (item) add(item, ing.scale ? amount * mult : amount);
+    else missing.push({ name: ing.label, unit: ing.unit, qty: 0, item: null, missing: true });
   }
   // A product stocked under its own name (e.g. a bottled drink or pastry) is deducted 1 per sale.
   const direct = inventory.find((it) => normName(it.name) === normName(product.name));
   if (direct) add(direct, 1);
-  return [...use.values()];
+  return [...use.values(), ...missing];
 }
 
 // Total inventory use of the whole cart, keyed by inventory item name.
@@ -106,7 +116,7 @@ export function cartUsage(cart, products, inventory) {
   for (const line of cart) {
     const product = products.find((p) => p.id === line.productId);
     if (!product) continue;
-    for (const u of usageFor(product, line.size, line.qty, inventory)) total[u.name] = round((total[u.name] || 0) + u.qty);
+    for (const u of usageFor(product, line.size, line.qty, inventory)) if (u.item) total[u.name] = round((total[u.name] || 0) + u.qty);
   }
   return total;
 }
@@ -115,6 +125,7 @@ export function cartUsage(cart, products, inventory) {
 // An item is blocked once the stock left after the cart is at or below its low-stock level.
 export function stockBlock(product, size, inventory, usedByCart) {
   for (const u of usageFor(product, size, 1, inventory)) {
+    if (u.missing) return { item: u.name, unit: u.unit, left: 0, missing: true };
     const left = Number(u.item.quantity) - (usedByCart[u.name] || 0);
     const low = Number(u.item.lowStockThreshold) || 0;
     if (left <= low || left < u.qty) return { item: u.name, unit: u.item.unit, left: Math.max(0, round(left)) };

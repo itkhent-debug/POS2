@@ -28,6 +28,9 @@ The user pasted their n8n API key, Supabase DB password and Groq key in chat. Th
 | POS Reset Data | PkgEQidN4UXBaUhK | POST pos-reset-data (clears both DBs) |
 | POS Session Log | B5asj6P35UVwjpFa | POST pos-session-log (just acks) |
 | POS AI Assistant (Groq) | 2btRj3IO6LikMhrP | POST ai-assistant (model openai/gpt-oss-120b) |
+| POS History | LqMbB4O9enOwCncG | POST pos-history-log, GET pos-history, POST pos-history-mark |
+| POS Products | BxcCwXzHRWtyWEmk | GET pos-products, POST pos-product-add, POST pos-product-delete |
+| POS Staff Accounts | ueSQT9MoQ7MZvDfA | POST pos-staff (`action: login|register|password|list|add|reset|delete`) |
 | POS Supabase Sync | IQ2uRQeLrssfZ6oa | schedule, 5 min |
 
 JSON copies are in `n8n/` (gitignored). Unrelated workflows "Caloocan Urgent Bot" and "Realtime Location" belong to the user: do not touch.
@@ -48,8 +51,16 @@ JSON copies are in `n8n/` (gitignored). Unrelated workflows "Caloocan Urgent Bot
 
 - History / undo: Ledger logs add/delete stock, add/delete expense and reset to Data Table `pos_history` (id n1QEyQuyapbpB8cE; workflow `POS History` LqMbB4O9enOwCncG: POST pos-history-log, GET pos-history, POST pos-history-mark). The History tab can Undo stock add/delete and expense add/delete by calling the normal endpoints with the reverse change, then marks the entry undone. History is not mirrored to Supabase and is not cleared by Reset Data. Quantity to add must be at least 0.001.
 
+## Products, staff accounts, logo (added 2026-12-07)
+- Data Tables `pos_products lQgtEW9PFPwyW958`, `pos_staff ttEEOOcpVb7aw48G` (also `pos_history n1QEyQuyapbpB8cE`): Data Table only, not mirrored to Supabase, not cleared by Reset Data.
+- Custom products: added from Ledger > Products (optional picture, resized to <=480px JPEG data URL). POS id = 1000 + rowId, merged with built-in PRODUCTS and refreshed every 30s; recipe follows category (`PRODUCT_CATEGORIES`). Built-in "(Iced)" duplicates were removed (ids 58, 62).
+- Staff auth: no passwords in the frontend any more. Client sends `staffHash(name, password)` (SHA-256, `src/hash.js`); n8n stores/verifies only hashes. Juan/Maria were seeded. POS login has Create account + Change password; Ledger > Accounts lets admin add/reset/delete. Offline login only on devices that signed in before (localStorage cache).
+- Stock blocking: once inventory is loaded, an ingredient a recipe needs that is missing from the inventory (never added or deleted) disables the product. `inventory === null` = not loaded, nothing blocked.
+- Logo: shared `src/BrandLogo.jsx` is used by POS and Ledger (login + header) so both crop the same.
+- Test rule: use your own throwaway staff name/product, delete only rows you created by exact id/name; never resume or delete real shifts (see memory pos-testing-safety).
+
 ## Testing
 Hit the production webhooks with an end-to-end script (clock in, orders incl. duplicate resend and apostrophes, shift totals, clock out, inventory, expenses, reset) and check Supabase rows via pg8000 (`pip install pg8000` in a venv; connect with ssl verify off). Always finish with `pos-reset-data` and confirm both DBs are empty. The failover test (rename Supabase tables or pause the project) was NOT yet verified; the sandbox blocked renaming the user's tables, so ask first.
 
 ## Feature backlog the user may ask for
-Receipts/print, inventory auto-deduct on order + low-stock alert, top sellers/peak hours charts, end-of-day report to Slack/email, customer loyalty, cash-drawer count per shift, void/refund with approver, per-staff PIN (staff passwords are currently hardcoded in `PosApp.jsx` STAFF_ACCOUNTS: a security issue), menu editor. Recommended first: inventory auto-deduct, end-of-day report, per-staff PIN.
+Receipts/print, inventory auto-deduct on order + low-stock alert, top sellers/peak hours charts, end-of-day report to Slack/email, customer loyalty, cash-drawer count per shift, void/refund with approver, per-staff PIN, menu editor. Recommended first: inventory auto-deduct, end-of-day report, per-staff PIN.
