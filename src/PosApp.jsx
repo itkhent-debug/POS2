@@ -493,22 +493,6 @@ function StaffLoginScreen({ onLogin }) {
             {busy ? "Please wait…" : submitLabel}
           </button>
 
-          <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-[11px] font-semibold text-neutral-500">
-            {mode === "login" ? (
-              <>
-                <button type="button" onClick={() => switchMode("register")} className="hover:text-neutral-900 underline-offset-2 hover:underline">
-                  Create account
-                </button>
-                <button type="button" onClick={() => switchMode("password")} className="hover:text-neutral-900 underline-offset-2 hover:underline">
-                  Change password
-                </button>
-              </>
-            ) : (
-              <button type="button" onClick={() => switchMode("login")} className="hover:text-neutral-900 underline-offset-2 hover:underline">
-                ← Back to sign in
-              </button>
-            )}
-          </div>
         </form>
       </div>
     </div>
