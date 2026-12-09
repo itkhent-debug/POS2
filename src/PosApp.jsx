@@ -198,7 +198,6 @@ const SIZE_OPTIONS = [
 ];
 const TEMP_SIZE_CATEGORIES = ["Espresso"];
 const SIZE_ONLY_CATEGORIES = ["Milk Tea", "Fruit Tea", "Iced Coffee", "Blended", "Frappe"];
-const TAX_RATE = 0.05;
 const COST_MARGIN = 0.4; // estimated cost as a % of price, used for profit/loss reporting
 const N8N_WEBHOOK_URL = `${N8N_WEBHOOK_BASE}/pos-order`;
 const LEDGER_API_URL = `${N8N_WEBHOOK_BASE}/pos-ledger-data`;
@@ -849,9 +848,7 @@ export default function PosApp() {
 
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
   const discountAmount = subtotal * (discountPct / 100);
-  const taxable = subtotal - discountAmount;
-  const tax = taxable * TAX_RATE;
-  const total = taxable + tax;
+  const total = subtotal - discountAmount;
   const totalItemsCount = cart.reduce((sum, item) => sum + item.qty, 0);
 
   const shiftDurationLabel = useMemo(() => {
@@ -967,7 +964,7 @@ export default function PosApp() {
       items: cart.map((i) => ({ name: i.name, qty: i.qty, price: i.price })),
       subtotal,
       discountAmount,
-      tax,
+      tax: 0,
       total,
       cost: itemsCost,
       profit,
@@ -1679,11 +1676,6 @@ export default function PosApp() {
                 <span className="font-mono-num font-semibold">-₱{money(discountAmount)}</span>
               </div>
             )}
-
-            <div className="flex justify-between text-xs text-neutral-500 font-medium">
-              <span>Tax ({Math.round(TAX_RATE * 100)}%)</span>
-              <span className="font-mono-num font-semibold text-neutral-800">₱{money(tax)}</span>
-            </div>
 
             <div className="flex justify-between items-baseline text-base font-bold pt-2 mt-2 border-t border-neutral-200">
               <span className="font-display text-neutral-900">Total Due</span>

@@ -315,10 +315,12 @@ function OrderDetailModal({ order, onClose }) {
               <span className="text-neutral-500 font-medium">Discount</span>
               <span className="font-mono-num font-semibold text-neutral-800">−₱{peso(order.discount)}</span>
             </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-neutral-500 font-medium">Tax (5%)</span>
-              <span className="font-mono-num font-semibold text-neutral-800">₱{peso(order.tax)}</span>
-            </div>
+            {Number(order.tax) > 0 && (
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-neutral-500 font-medium">Tax (5%)</span>
+                <span className="font-mono-num font-semibold text-neutral-800">₱{peso(order.tax)}</span>
+              </div>
+            )}
             <div className="flex items-center justify-between text-xs pt-2 border-t border-neutral-200/70">
               <span className="text-neutral-900 font-bold">Total</span>
               <span className="font-mono-num text-sm font-bold text-neutral-900">₱{peso(order.total)}</span>
@@ -3356,7 +3358,8 @@ export default function LedgerDashboard() {
 
   function exportSelectedCsv() {
     const rows = filtered.filter((o) => selected.has(o.orderNumber));
-    const header = ["Order #", "Customer", "Staff", "Items", "Payment", "Order Type", "Day", "Date", "Time", "Subtotal", "Discount", "Tax", "Total"];
+    const withTax = rows.some((o) => Number(o.tax) > 0);
+    const header = ["Order #", "Customer", "Staff", "Items", "Payment", "Order Type", "Day", "Date", "Time", "Subtotal", "Discount", ...(withTax ? ["Tax"] : []), "Total"];
     const lines = [header.join(",")];
     for (const o of rows) {
       lines.push(
@@ -3372,7 +3375,7 @@ export default function LedgerDashboard() {
           o.time,
           o.subtotal,
           o.discount,
-          o.tax,
+          ...(withTax ? [o.tax] : []),
           o.total,
         ].join(",")
       );
@@ -3470,7 +3473,8 @@ export default function LedgerDashboard() {
 
   function exportCsv() {
     const rows = filtered;
-    const header = ["Order #", "Customer", "Staff", "Items", "Payment", "Order Type", "Day", "Date", "Time", "Subtotal", "Discount", "Tax", "Total"];
+    const withTax = rows.some((o) => Number(o.tax) > 0);
+    const header = ["Order #", "Customer", "Staff", "Items", "Payment", "Order Type", "Day", "Date", "Time", "Subtotal", "Discount", ...(withTax ? ["Tax"] : []), "Total"];
     const lines = [header.join(",")];
     for (const o of rows) {
       lines.push(
@@ -3486,7 +3490,7 @@ export default function LedgerDashboard() {
           o.time,
           o.subtotal,
           o.discount,
-          o.tax,
+          ...(withTax ? [o.tax] : []),
           o.total,
         ].join(",")
       );
