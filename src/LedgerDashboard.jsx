@@ -1726,7 +1726,19 @@ function ProductsTab({ notify }) {
         payload: { rowId: data.rowId, name: form.name.trim(), category: form.category, price: priceNum },
       });
       setModalOpen(false);
-      notify(`Added ${form.name.trim()} to the POS menu`);
+      // If the server hasn't been updated to keep sizes, say so instead of silently dropping them.
+      let sizesKept = true;
+      if (hasSizes) {
+        try {
+          const check = await apiFetch(PRODUCTS_API_URL).then((r) => r.json());
+          const saved = (check.products || []).find((x) => x.rowId === data.rowId);
+          sizesKept = !saved || (Array.isArray(saved.sizes) && saved.sizes.length > 0);
+        } catch {
+          // can't verify; assume saved
+        }
+      }
+      if (sizesKept) notify(`Added ${form.name.trim()} to the POS menu`);
+      else notify(`${form.name.trim()} was added but the server did not keep its sizes. The backend needs an update.`, "error");
       await load();
     } catch (err) {
       setFormError(err.message || "Couldn't save the product.");
