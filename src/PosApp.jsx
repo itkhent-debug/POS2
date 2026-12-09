@@ -281,13 +281,13 @@ function readStaffCache() {
   }
 }
 
-function StaffLoginScreen({ onLogin }) {
+function StaffLoginScreen({ onLogin, initialMessage = "" }) {
   const [mode, setMode] = useState("login"); // login | register | password
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialMessage);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [onDuty, setOnDuty] = useState([]);
@@ -531,6 +531,7 @@ export default function PosApp() {
     }
   });
   const [clockOutInfo, setClockOutInfo] = useState(null);
+  const [loginMessage, setLoginMessage] = useState("");
   const [clockBarActive, setClockBarActive] = useState(false);
   const [resumedShift, setResumedShift] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -545,28 +546,50 @@ export default function PosApp() {
     return () => clearInterval(id);
   }, [authPhase]);
 
-  // Cross-device session sync: the server's active shift is the source of truth.
-  // If this staff's shift is closed from another device, log this device out too.
+  // The server's shift list is the source of truth: if this staff's shift was closed (for example the admin
+  // logged them out in the Ledger), this device signs out too. Returns true / false, or null when it can't
+  // tell (offline, slow or an unexpected reply), in which case the local session is kept.
+  async function shiftStillActive(staff) {
+    try {
+      const res = await Promise.race([
+        apiFetch(SHIFTS_API_URL).then((r) => r.json()),
+        new Promise((resolve) => setTimeout(() => resolve(null), 6000)),
+      ]);
+      if (!Array.isArray(res?.shifts)) return null;
+      return res.shifts.some((x) => x.staffName === staff && x.status === "active");
+    } catch {
+      return null;
+    }
+  }
+
+  function endSessionClosedByAdmin() {
+    localStorage.removeItem(SHIFT_KEY);
+    setProfileOpen(false);
+    setCart([]);
+    setOrderStatus("idle");
+    setLoginMessage("Your shift was closed by the admin. Please sign in again.");
+    setCurrentStaff(null);
+    setClockInInfo(null);
+    setAuthPhase("login");
+  }
+
   useEffect(() => {
     if (authPhase !== "pos" || !currentStaff) return;
+    let cancelled = false;
     const check = async () => {
-      try {
-        const res = await apiFetch(SHIFTS_API_URL).then((r) => r.json());
-        const shifts = Array.isArray(res?.shifts) ? res.shifts : [];
-        const stillActive = shifts.some((s) => s.staffName === currentStaff && s.status === "active");
-        if (!stillActive) {
-          localStorage.removeItem(SHIFT_KEY);
-          setProfileOpen(false);
-          setCurrentStaff(null);
-          setClockInInfo(null);
-          setAuthPhase("login");
-        }
-      } catch {
-        // Offline or webhook down — keep the local session rather than logging out.
-      }
+      if (document.visibilityState === "hidden") return;
+      const active = await shiftStillActive(currentStaff);
+      if (!cancelled && active === false) endSessionClosedByAdmin();
     };
-    const id = setInterval(check, 30000);
-    return () => clearInterval(id);
+    const id = setInterval(check, 10000);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
   }, [authPhase, currentStaff]);
 
   // Keyboard shortcut for search
@@ -633,6 +656,7 @@ export default function PosApp() {
           };
     }
 
+    setLoginMessage("");
     setCurrentStaff(staffName);
     setClockInInfo(resolvedClockIn);
     localStorage.setItem(SHIFT_KEY, JSON.stringify({ staffName, clockInInfo: resolvedClockIn, sessionToken }));
@@ -961,6 +985,12 @@ export default function PosApp() {
   async function placeOrder() {
     if (cart.length === 0 || orderStatus !== "idle") return;
 
+    // A staff member whose shift was closed (e.g. logged out by the admin) must not keep selling.
+    if ((await shiftStillActive(currentStaff)) === false) {
+      endSessionClosedByAdmin();
+      return;
+    }
+
     // If the stock hasn't loaded yet (just logged in, or the network blipped), load it now so this
     // order still deducts its ingredients.
     let stock = inventory;
@@ -1035,7 +1065,7 @@ export default function PosApp() {
   });
 
   if (authPhase === "login") {
-    return <StaffLoginScreen onLogin={handleStaffLogin} />;
+    return <StaffLoginScreen onLogin={handleStaffLogin} initialMessage={loginMessage} />;
   }
 
   if (authPhase === "timeout") {
