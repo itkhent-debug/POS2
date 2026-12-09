@@ -1649,7 +1649,7 @@ function ProductsTab({ notify }) {
   const [error, setError] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ name: "", category: PRODUCT_CATEGORIES[0], price: "", image: "" });
+  const [form, setForm] = useState({ name: "", category: PRODUCT_CATEGORIES[0], price: "", image: "", sizes: [] });
   const [formError, setFormError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
@@ -1676,7 +1676,7 @@ function ProductsTab({ notify }) {
   useAutoRefresh(load);
 
   function openAdd() {
-    setForm({ name: "", category: PRODUCT_CATEGORIES[0], price: "", image: "" });
+    setForm({ name: "", category: PRODUCT_CATEGORIES[0], price: "", image: "", sizes: [] });
     setFormError("");
     setModalOpen(true);
   }
@@ -1693,19 +1693,36 @@ function ProductsTab({ notify }) {
     }
   }
 
-  const priceNum = Number(form.price);
-  const formOk = form.name.trim().length >= 2 && priceNum > 0 && PRODUCT_CATEGORIES.includes(form.category);
+  // Sizes are optional. With sizes every size has its own price; without, the product has one price.
+  const cleanSizes = form.sizes.map((s) => ({ label: s.label.trim(), price: Number(s.price) }));
+  const hasSizes = cleanSizes.length > 0;
+  const sizeLabels = cleanSizes.map((s) => s.label.toLowerCase());
+  const sizesOk =
+    !hasSizes ||
+    (cleanSizes.every((s) => s.label.length > 0 && s.price > 0) && new Set(sizeLabels).size === sizeLabels.length);
+  const priceNum = hasSizes ? Math.min(...cleanSizes.map((s) => s.price)) : Number(form.price);
+  const formOk = form.name.trim().length >= 2 && priceNum > 0 && sizesOk && PRODUCT_CATEGORIES.includes(form.category);
+
+  function setSize(i, patch) {
+    setForm((f) => ({ ...f, sizes: f.sizes.map((s, idx) => (idx === i ? { ...s, ...patch } : s)) }));
+  }
+  function addSize(label = "") {
+    setForm((f) => (f.sizes.length >= 8 ? f : { ...f, sizes: [...f.sizes, { label, price: "" }] }));
+  }
+  function usePresetSizes() {
+    setForm((f) => ({ ...f, sizes: ["12oz", "16oz", "24oz"].map((label) => ({ label, price: "" })) }));
+  }
 
   async function handleAdd(e) {
     e.preventDefault();
     if (!formOk || saving) return;
     setSaving(true);
     try {
-      const data = await postJson(PRODUCT_ADD_URL, { name: form.name.trim(), category: form.category, price: priceNum, image: form.image });
+      const data = await postJson(PRODUCT_ADD_URL, { name: form.name.trim(), category: form.category, price: priceNum, image: form.image, sizes: cleanSizes });
       logHistory({
         action: "product_add",
         target: form.name.trim(),
-        summary: `Added product “${form.name.trim()}” — ₱${peso(priceNum)} (${form.category})`,
+        summary: `Added product “${form.name.trim()}” — ${hasSizes ? cleanSizes.map((s) => `${s.label} ₱${peso(s.price)}`).join(", ") : `₱${peso(priceNum)}`} (${form.category})`,
         payload: { rowId: data.rowId, name: form.name.trim(), category: form.category, price: priceNum },
       });
       setModalOpen(false);
@@ -1812,7 +1829,19 @@ function ProductsTab({ notify }) {
                     </td>
                     <td className="px-4 py-2.5 font-semibold text-neutral-900">{p.name}</td>
                     <td className="px-4 py-2.5 text-neutral-500">{p.category}</td>
-                    <td className="px-4 py-2.5 font-mono-num font-bold text-neutral-900">₱{peso(p.price)}</td>
+                    <td className="px-4 py-2.5 font-mono-num font-bold text-neutral-900">
+                      {Array.isArray(p.sizes) && p.sizes.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {p.sizes.map((z) => (
+                            <span key={z.label} className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-700">
+                              {z.label} · ₱{peso(z.price)}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <>₱{peso(p.price)}</>
+                      )}
+                    </td>
                     <td className="px-5 py-2.5 text-right whitespace-nowrap">
                       <button
                         onClick={() => setDeleteTarget(p)}
@@ -1867,12 +1896,74 @@ function ProductsTab({ notify }) {
                     type="number"
                     min="0.01"
                     step="0.01"
-                    value={form.price}
+                    value={hasSizes ? "" : form.price}
+                    disabled={hasSizes}
                     onChange={(e) => setForm((f) => ({ ...f, price: e.target.value }))}
-                    placeholder="0.00"
-                    className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                    placeholder={hasSizes ? "Set per size" : "0.00"}
+                    className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors disabled:bg-neutral-50 disabled:text-neutral-400"
                   />
                 </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-neutral-600">Sizes &amp; prices (optional)</label>
+                  <div className="flex items-center gap-1.5">
+                    {!hasSizes && (
+                      <button
+                        type="button"
+                        onClick={usePresetSizes}
+                        className="rounded-lg bg-neutral-100 hover:bg-neutral-200 px-2 py-1 text-[10px] font-semibold text-neutral-700 transition-colors"
+                      >
+                        Use 12oz / 16oz / 24oz
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => addSize()}
+                      disabled={form.sizes.length >= 8}
+                      className="inline-flex items-center gap-1 rounded-lg bg-neutral-900 hover:bg-black disabled:bg-neutral-300 px-2 py-1 text-[10px] font-semibold text-white transition-colors"
+                    >
+                      <Plus className="h-3 w-3" /> Add size
+                    </button>
+                  </div>
+                </div>
+                {hasSizes ? (
+                  <div className="space-y-1.5">
+                    {form.sizes.map((z, i) => (
+                      <div key={i} className="grid grid-cols-[1fr_96px_28px] gap-1.5 items-center">
+                        <input
+                          value={z.label}
+                          onChange={(e) => setSize(i, { label: e.target.value })}
+                          maxLength={20}
+                          placeholder="Size name e.g. Large"
+                          className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                        />
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          value={z.price}
+                          onChange={(e) => setSize(i, { price: e.target.value })}
+                          placeholder="₱ price"
+                          className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setForm((f) => ({ ...f, sizes: f.sizes.filter((_, idx) => idx !== i) }))}
+                          className="h-7 w-7 flex items-center justify-center rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                          title="Remove size"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    {!sizesOk && (
+                      <p className="text-[11px] text-rose-500">Each size needs a different name and a price above 0.</p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-neutral-400">No sizes: the product has the single price above.</p>
+                )}
               </div>
               <div>
                 <label className="text-xs font-semibold text-neutral-600 mb-1 block">Picture (optional)</label>
@@ -1893,7 +1984,7 @@ function ProductsTab({ notify }) {
                 </div>
               </div>
               <p className="text-[11px] text-neutral-400">
-                Sizes and stock rules follow the category (for example, Milk Tea uses cups, lids, straws, milk and tea powder).
+                Stock rules follow the category (for example, Milk Tea uses cups, lids, straws, milk and tea powder). Sizes named 12oz, 16oz or 24oz use more milk and coffee; other size names use the 12oz amounts.
               </p>
               {formError && <p className="text-[11px] text-rose-500">{formError}</p>}
               <div className="flex items-center gap-2 pt-1">

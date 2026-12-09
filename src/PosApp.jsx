@@ -196,6 +196,15 @@ const SIZE_OPTIONS = [
   { label: "16oz", extra: 20 },
   { label: "24oz", extra: 40 },
 ];
+// Sizes a product is sold in, as { label, price }. Products added by the admin carry their own sizes and
+// prices (none = one price, no size picker); the built-in menu uses SIZE_OPTIONS add-ons by category.
+function sizeListFor(p) {
+  if (p.custom) return Array.isArray(p.sizes) ? p.sizes : [];
+  if (TEMP_SIZE_CATEGORIES.includes(p.category) || SIZE_ONLY_CATEGORIES.includes(p.category)) {
+    return SIZE_OPTIONS.map((s) => ({ label: s.label, price: p.price + s.extra }));
+  }
+  return [];
+}
 const TEMP_SIZE_CATEGORIES = ["Espresso"];
 const SIZE_ONLY_CATEGORIES = ["Milk Tea", "Fruit Tea", "Iced Coffee", "Blended", "Frappe"];
 const COST_MARGIN = 0.4; // estimated cost as a % of price, used for profit/loss reporting
@@ -801,15 +810,21 @@ export default function PosApp() {
       const data = await res.json();
       if (Array.isArray(data?.products)) {
         setCustomProducts(
-          data.products.map((p) => ({
+          data.products.map((p) => {
+            const sizes = (Array.isArray(p.sizes) ? p.sizes : [])
+              .map((z) => ({ label: String(z.label || "").trim(), price: Number(z.price) || 0 }))
+              .filter((z) => z.label && z.price > 0);
+            return {
             id: p.id,
             name: p.name,
             category: p.category,
-            price: Number(p.price) || 0,
+            sizes,
+            price: sizes.length ? Math.min(...sizes.map((z) => z.price)) : Number(p.price) || 0,
             icon: CATEGORY_ICONS[p.category] || Coffee,
             image: p.image || `/products/${p.id}.jpg`, // no picture: the missing file falls back to the category icon
             custom: true,
-          }))
+            };
+          })
         );
       }
     } catch {
@@ -898,8 +913,8 @@ export default function PosApp() {
   function confirmVariant() {
     if (!variantModal) return;
     const { product, mode, temp, size } = variantModal;
-    const sizeOption = SIZE_OPTIONS.find((s) => s.label === size);
-    const price = product.price + (sizeOption?.extra || 0);
+    const sizeOption = sizeListFor(product).find((s) => s.label === size);
+    const price = sizeOption ? sizeOption.price : product.price;
     const id = mode === "tempSize" ? `${product.id}-${temp}-${size}` : `${product.id}-${size}`;
     const name = mode === "tempSize" ? `${product.name} (${temp}, ${size})` : `${product.name} (${size})`;
     const block = stockBlock(product, size, inventory, cartUse);
@@ -1416,8 +1431,9 @@ export default function PosApp() {
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3 sm:gap-3.5">
             {filteredProducts.map((p) => {
               const Icon = p.icon;
-              const hasTempSize = TEMP_SIZE_CATEGORIES.includes(p.category);
-              const hasSizeOnly = SIZE_ONLY_CATEGORIES.includes(p.category);
+              const hasTempSize = !p.custom && TEMP_SIZE_CATEGORIES.includes(p.category);
+              const pSizes = sizeListFor(p);
+              const hasSizeOnly = !hasTempSize && pSizes.length > 0;
               const hasVariants = hasTempSize || hasSizeOnly;
 
               // Calculate total qty of this product currently in cart
@@ -1438,9 +1454,9 @@ export default function PosApp() {
                   title={block ? `${block.item} is low` : undefined}
                   onClick={() => {
                     if (hasTempSize) {
-                      setVariantModal({ product: p, mode: "tempSize", temp: "Hot", size: "12oz" });
+                      setVariantModal({ product: p, mode: "tempSize", temp: "Hot", size: pSizes[0]?.label });
                     } else if (hasSizeOnly) {
-                      setVariantModal({ product: p, mode: "sizeOnly", size: "12oz" });
+                      setVariantModal({ product: p, mode: "sizeOnly", size: pSizes[0]?.label });
                     } else {
                       addToCart({ ...p, productId: p.id, size: null });
                     }
@@ -1511,7 +1527,7 @@ export default function PosApp() {
                       <span className="font-mono-num text-sm font-bold text-neutral-900">
                         ₱{money(p.price)}
                       </span>
-                      {hasVariants && <span className="text-[10px] text-neutral-400 ml-1">base</span>}
+                      {hasVariants && <span className="text-[10px] text-neutral-400 ml-1">{p.custom ? "from" : "base"}</span>}
                     </div>
                     <div
                       className={`h-7 w-7 rounded-lg flex items-center justify-center transition-all ${
@@ -1848,8 +1864,8 @@ export default function PosApp() {
               <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-2 block">
                 Size
               </label>
-              <div className="grid grid-cols-3 gap-2">
-                {SIZE_OPTIONS.map((s) => {
+              <div className={`grid gap-2 ${sizeListFor(variantModal.product).length === 3 ? "grid-cols-3" : "grid-cols-2"}`}>
+                {sizeListFor(variantModal.product).map((s) => {
                   const active = variantModal.size === s.label;
                   const sizeBlock = stockBlock(variantModal.product, s.label, inventory, cartUse);
                   return (
@@ -1870,7 +1886,7 @@ export default function PosApp() {
                         {s.label}
                       </div>
                       <div className={`font-mono-num text-[11px] font-semibold mt-0.5 ${active ? "text-neutral-300" : "text-neutral-500"}`}>
-                        ₱{money(variantModal.product.price + s.extra)}
+                        ₱{money(s.price)}
                       </div>
                     </button>
                   );
