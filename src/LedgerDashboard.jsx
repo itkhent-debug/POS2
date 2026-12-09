@@ -54,6 +54,7 @@ const HISTORY_LOG_URL = `${N8N_WEBHOOK_BASE}/pos-history-log`;
 const HISTORY_MARK_URL = `${N8N_WEBHOOK_BASE}/pos-history-mark`;
 const INVENTORY_DELETE_URL = `${N8N_WEBHOOK_BASE}/pos-inventory-delete`;
 const SHIFTS_API_URL = `${N8N_WEBHOOK_BASE}/pos-shifts`;
+const CLOCKOUT_URL = `${N8N_WEBHOOK_BASE}/pos-clockout`;
 const RESET_API_URL = `${N8N_WEBHOOK_BASE}/pos-reset-data`;
 
 const LEDGER_API_URL = `${N8N_WEBHOOK_BASE}/pos-ledger-data`;
@@ -2187,6 +2188,7 @@ const HISTORY_LABELS = {
   account_add: { label: "Account added", tone: "bg-sky-50 text-sky-700 border-sky-200/60", filter: "accounts" },
   account_reset: { label: "Password reset", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "accounts" },
   account_delete: { label: "Account deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "accounts" },
+  staff_logout: { label: "Staff logged out", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "accounts" },
 };
 const HISTORY_UNDOABLE = ["stock_add", "stock_delete", "expense_add", "expense_delete", "product_add"];
 
@@ -3005,6 +3007,37 @@ function StaffTab() {
   const [shifts, setShifts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [logoutTarget, setLogoutTarget] = useState(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+
+  // Admin clocks a staff member out. Their POS notices the closed shift and returns to the login screen.
+  async function forceLogout() {
+    if (!logoutTarget) return;
+    setLoggingOut(true);
+    setLogoutError("");
+    try {
+      const res = await apiFetch(CLOCKOUT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ staffName: logoutTarget.staffName }),
+      });
+      const data = await res.json();
+      if (!data?.success) throw new Error("failed");
+      logHistory({
+        action: "staff_logout",
+        target: logoutTarget.staffName,
+        summary: `Logged out ${logoutTarget.staffName} from the POS`,
+        payload: { name: logoutTarget.staffName, shiftId: logoutTarget.id },
+      });
+      setLogoutTarget(null);
+      load({ silent: true });
+    } catch {
+      setLogoutError("Couldn't log out this staff member. Try again.");
+    } finally {
+      setLoggingOut(false);
+    }
+  }
 
   async function load({ silent = false } = {}) {
     if (!silent) {
@@ -3204,7 +3237,18 @@ function StaffTab() {
                     <td className="px-4 py-3.5 font-mono-num font-semibold text-neutral-700">₱{peso(shiftPayments(s, orders).cash)}</td>
                     <td className="px-4 py-3.5 font-mono-num font-semibold text-sky-700">₱{peso(shiftPayments(s, orders).ewallet)}</td>
                     <td className="px-4 py-3.5 font-mono-num font-bold text-emerald-600">₱{peso(s.totalProfit)}</td>
-                    <td className="px-5 py-3.5 text-right">
+                    <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                      {s.status === "active" && (
+                        <button
+                          onClick={() => {
+                            setLogoutError("");
+                            setLogoutTarget(s);
+                          }}
+                          className="mr-1.5 text-rose-700 hover:text-rose-800 font-semibold text-[11px] bg-rose-50 hover:bg-rose-100 border border-rose-200/60 px-2.5 py-1 rounded-lg transition-colors"
+                        >
+                          Log out
+                        </button>
+                      )}
                       <button
                         onClick={() => downloadPdf(s)}
                         className="text-neutral-700 hover:text-black font-semibold text-[11px] bg-neutral-100 hover:bg-neutral-200 px-2.5 py-1 rounded-lg transition-colors"
@@ -3218,6 +3262,34 @@ function StaffTab() {
           </table>
         </div>
       </div>
+
+      {logoutTarget && (
+        <ModalPortal>
+          <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-5 my-auto">
+            <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Log out {logoutTarget.staffName}?</h3>
+            <p className="text-xs text-neutral-500 mt-2">
+              Their shift will be closed now and their POS returns to the login screen within about 30 seconds. Orders already
+              placed stay in the ledger.
+            </p>
+            {logoutError && <p className="text-xs text-rose-600 font-medium mt-2">{logoutError}</p>}
+            <div className="flex items-center gap-2 pt-4">
+              <button
+                onClick={() => setLogoutTarget(null)}
+                className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={forceLogout}
+                disabled={loggingOut}
+                className="flex-1 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
+              >
+                {loggingOut ? "Logging out..." : "Log out"}
+              </button>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
     </div>
   );
 }
