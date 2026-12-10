@@ -1355,7 +1355,7 @@ function InventoryTab() {
             className="flex items-center gap-1.5 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-semibold px-4 py-2 shadow-sm transition-all"
           >
             <Plus className="h-3.5 w-3.5" />
-            Add / Restock
+            Restock
           </button>
         </div>
       </div>
@@ -1392,7 +1392,7 @@ function InventoryTab() {
               {!loading && !error && items.length === 0 && (
                 <tr>
                   <td colSpan={7} className="text-center py-12 text-neutral-400">
-                    No items in inventory. Click "Add / Restock" to start.
+                    No items in inventory. Click "Restock" to start.
                   </td>
                 </tr>
               )}
@@ -1490,7 +1490,7 @@ function InventoryTab() {
         <ModalPortal>
           <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-4 my-auto">
             <div className="flex items-center justify-between mb-2.5">
-              <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Add or Restock Supply</h3>
+              <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Restock Supply</h3>
               <button onClick={() => setModalOpen(false)} className="text-neutral-400 hover:text-neutral-800 p-1">
                 <X className="h-4 w-4" />
               </button>
