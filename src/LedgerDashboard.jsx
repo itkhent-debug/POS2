@@ -1334,7 +1334,7 @@ function InventoryTab() {
             className="flex items-center gap-1.5 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-semibold px-4 py-2 shadow-sm transition-all"
           >
             <Plus className="h-3.5 w-3.5" />
-            Add / Restock
+            Restock
           </button>
         </div>
       </div>
@@ -1371,7 +1371,7 @@ function InventoryTab() {
               {!loading && !error && items.length === 0 && (
                 <tr>
                   <td colSpan={7} className="text-center py-12 text-neutral-400">
-                    No items in inventory. Click "Add / Restock" to start.
+                    No items in inventory. Click "Restock" to start.
                   </td>
                 </tr>
               )}
@@ -1405,9 +1405,9 @@ function InventoryTab() {
                         <button
                           onClick={() => openRestock(STOCK_CATALOG.find((c) => normName(c.name) === normName(it.name))?.name || "")}
                           className="inline-flex items-center gap-1 text-neutral-700 hover:text-black font-semibold text-[11px] bg-neutral-100 hover:bg-neutral-200 px-2.5 py-1 rounded-lg transition-colors"
-                          title="Add stock"
+                          title="Restock"
                         >
-                          <Plus className="h-3 w-3" /> Add
+                          <Plus className="h-3 w-3" /> Restock
                         </button>
                         <button
                           onClick={() => setDeleteTarget(it)}
@@ -1435,7 +1435,7 @@ function InventoryTab() {
         <p className="text-xs text-neutral-500 mt-2 mb-3">
           Every sale in the POS deducts the ingredients below (per serving, 12oz; 16oz uses 1.5x and 24oz uses 2x, cups stay 1).
           Each item must exist in this inventory under one of the accepted names. When an item reaches its low-stock level, is used up,
-          or is deleted, the products that need it are disabled in the POS until it is added or restocked again.
+          or is deleted, the products that need it are disabled in the POS until it is restocked again.
         </p>
         <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full text-xs">
@@ -1469,7 +1469,7 @@ function InventoryTab() {
         <ModalPortal>
           <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-4 my-auto">
             <div className="flex items-center justify-between mb-2.5">
-              <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Add or Restock Supply</h3>
+              <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Restock Supply</h3>
               <button onClick={() => setModalOpen(false)} className="text-neutral-400 hover:text-neutral-800 p-1">
                 <X className="h-4 w-4" />
               </button>
