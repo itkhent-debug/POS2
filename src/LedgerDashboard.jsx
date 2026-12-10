@@ -63,7 +63,6 @@ const SHIFT_IMPORT_URL = `${N8N_WEBHOOK_BASE}/pos-shift-import`;
 const LEDGER_API_URL = `${N8N_WEBHOOK_BASE}/pos-ledger-data`;
 const EXPENSES_API_URL = `${N8N_WEBHOOK_BASE}/pos-expenses`;
 const ADMIN_USERNAME = "admincaffe";
-const CUSTOM_ITEM = "__custom__"; // dropdown value for "+ Custom item…"
 const ADMIN_PASSWORD = "caffeprox12";
 const AUTH_KEY = "cafe-brewm-ledger-auth";
 const SESSION_LOG_URL = `${N8N_WEBHOOK_BASE}/pos-session-log`;
@@ -1195,25 +1194,24 @@ function InventoryTab() {
   const [error, setError] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const emptyForm = { name: "", quantity: "", lowStockThreshold: "", customName: "", customCategory: STOCK_CATEGORIES[0], customUnit: STOCK_UNITS[0] };
+  const emptyForm = { name: "", quantity: "", lowStockThreshold: "", customCategory: STOCK_CATEGORIES[0], customUnit: STOCK_UNITS[0] };
   const [form, setForm] = useState(emptyForm);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
-  const catalogItem = STOCK_CATALOG.find((c) => c.name === form.name);
-  // Items the admin added themselves (not in the standard list): restock them from the same dropdown.
+  // The item name is typed (or picked from the suggestions). A name that matches a standard or existing item
+  // restocks it; any other name is a new custom item whose category and unit are chosen below.
+  const typedName = form.name.trim();
+  const catalogItem = STOCK_CATALOG.find((c) => normName(c.name) === normName(typedName));
   const customItems = items.filter((it) => !STOCK_CATALOG.some((c) => normName(c.name) === normName(it.name)));
-  const isCustomNew = form.name === CUSTOM_ITEM;
-  const existingCustom = !catalogItem && !isCustomNew ? customItems.find((it) => it.name === form.name) : null;
-  const customNameTrim = form.customName.trim();
-  const customNameTaken = isCustomNew && [...STOCK_CATALOG, ...items].some((x) => normName(x.name) === normName(customNameTrim));
-  const customNameOk = customNameTrim.length >= 2 && customNameTrim.length <= 40 && !customNameTaken;
-  // What will be saved: a standard item, an existing custom item, or a new custom item.
+  const existingCustom = !catalogItem ? customItems.find((it) => normName(it.name) === normName(typedName)) : null;
+  const isCustomNew = typedName.length > 0 && !catalogItem && !existingCustom;
+  const customNameOk = typedName.length >= 2 && typedName.length <= 40;
   const target = catalogItem
     ? { name: catalogItem.name, category: catalogItem.category, unit: catalogItem.unit }
     : existingCustom
       ? { name: existingCustom.name, category: existingCustom.category || "Other", unit: existingCustom.unit || "pcs" }
       : isCustomNew && customNameOk
-        ? { name: customNameTrim, category: form.customCategory, unit: form.customUnit }
+        ? { name: typedName, category: form.customCategory, unit: form.customUnit }
         : null;
   // Smallest amount that can be added is 0.001 (never 0 or negative).
   const qtyMin = 0.001;
@@ -1228,9 +1226,14 @@ function InventoryTab() {
   }
 
   function pickItem(name) {
-    const c = STOCK_CATALOG.find((x) => x.name === name);
-    const ex = !c && name ? items.find((it) => it.name === name) : null;
-    setForm((f) => ({ ...f, name, lowStockThreshold: c ? String(c.lowStock) : ex ? String(ex.lowStockThreshold ?? "") : "" }));
+    const c = STOCK_CATALOG.find((x) => normName(x.name) === normName(name));
+    const ex = !c && name.trim() ? items.find((it) => normName(it.name) === normName(name)) : null;
+    setForm((f) => ({
+      ...f,
+      name,
+      // fill the low-stock level when the name matches a known item; keep what was typed otherwise
+      lowStockThreshold: c ? String(c.lowStock) : ex ? String(ex.lowStockThreshold ?? "") : f.lowStockThreshold,
+    }));
   }
 
   async function handleDelete() {
@@ -1498,45 +1501,29 @@ function InventoryTab() {
             <form onSubmit={handleSubmit} className="space-y-2.5">
               <div>
                 <label className="text-xs font-semibold text-neutral-600 mb-1 block">Item Name</label>
-                <select
+                <input
+                  list="stock-item-names"
                   value={form.name}
                   onChange={(e) => pickItem(e.target.value)}
+                  maxLength={40}
+                  placeholder="Select an item or type a new name…"
+                  autoComplete="off"
                   className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
-                >
-                  <option value="">Select an item…</option>
+                />
+                <datalist id="stock-item-names">
                   {STOCK_CATALOG.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name}
-                    </option>
+                    <option key={c.name} value={c.name} />
                   ))}
-                  {customItems.length > 0 && (
-                    <optgroup label="Your custom items">
-                      {customItems.map((it) => (
-                        <option key={it.name} value={it.name}>
-                          {it.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  <option value={CUSTOM_ITEM}>+ Custom item…</option>
-                </select>
+                  {customItems.map((it) => (
+                    <option key={it.name} value={it.name} />
+                  ))}
+                </datalist>
+                {isCustomNew && (
+                  <p className="text-[11px] text-neutral-400 mt-1">
+                    {customNameOk ? "New item: choose its category and unit below." : "Use 2 to 40 characters for the name."}
+                  </p>
+                )}
               </div>
-              {isCustomNew && (
-                <div>
-                  <label className="text-xs font-semibold text-neutral-600 mb-1 block">Custom item name</label>
-                  <input
-                    value={form.customName}
-                    onChange={(e) => setForm((f) => ({ ...f, customName: e.target.value }))}
-                    maxLength={40}
-                    placeholder="e.g. Caramel Syrup"
-                    autoFocus
-                    className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
-                  />
-                  {customNameTaken && (
-                    <p className="text-[11px] text-rose-500 mt-1">That item already exists. Pick it from the list to restock it.</p>
-                  )}
-                </div>
-              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-neutral-600 mb-1 block">Category</label>
