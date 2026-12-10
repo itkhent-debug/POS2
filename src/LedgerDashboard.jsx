@@ -232,9 +232,9 @@ function TableSkeleton({ rows = 8, cols = 8 }) {
   );
 }
 
-function KpiSkeleton({ count = 6 }) {
+function KpiSkeleton({ count = 5 }) {
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
       {Array.from({ length: count }).map((_, i) => (
         <div key={i} className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-subtle animate-pulse">
           <div className="h-2.5 w-16 rounded-full bg-neutral-100 mb-3" />
@@ -3571,12 +3571,11 @@ export default function LedgerDashboard() {
     const revenue = filtered.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
     const profit = filtered.reduce((sum, o) => sum + (Number(o.profit) || 0), 0);
     const customers = new Set(filtered.map((o) => o.customer)).size;
-    const avg = filtered.length ? revenue / filtered.length : 0;
     const itemsSold = filtered.reduce(
       (sum, o) => sum + parseItems(o.items).reduce((s, it) => s + it.qty, 0),
       0
     );
-    return { revenue, profit, customers, avg, count: filtered.length, itemsSold };
+    return { revenue, profit, customers, count: filtered.length, itemsSold };
   }, [filtered]);
 
   const topProducts = useMemo(() => {
@@ -4051,7 +4050,7 @@ export default function LedgerDashboard() {
             {loading ? (
               <KpiSkeleton />
             ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <div className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-subtle">
                 <div className="flex items-center gap-1.5 text-neutral-400 text-[11px] font-semibold uppercase tracking-wider mb-2">
                   <Receipt className="h-3.5 w-3.5" /> Orders
@@ -4091,13 +4090,6 @@ export default function LedgerDashboard() {
                   <Package className="h-3.5 w-3.5" /> Items Sold
                 </div>
                 <p className="font-mono-num text-2xl font-bold text-neutral-900">{summary.itemsSold}</p>
-              </div>
-
-              <div className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-subtle">
-                <div className="flex items-center gap-1.5 text-neutral-400 text-[11px] font-semibold uppercase tracking-wider mb-2">
-                  <Wallet className="h-3.5 w-3.5" /> Avg Ticket
-                </div>
-                <p className="font-mono-num text-2xl font-bold text-neutral-900">₱{peso(summary.avg)}</p>
               </div>
             </div>
             )}
