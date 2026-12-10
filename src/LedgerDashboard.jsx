@@ -7,6 +7,7 @@ import { staffHash } from "./hash";
 import {
   Search,
   Download,
+  Upload,
   RefreshCw,
   Filter,
   ArrowUpDown,
@@ -56,6 +57,8 @@ const INVENTORY_DELETE_URL = `${N8N_WEBHOOK_BASE}/pos-inventory-delete`;
 const SHIFTS_API_URL = `${N8N_WEBHOOK_BASE}/pos-shifts`;
 const CLOCKOUT_URL = `${N8N_WEBHOOK_BASE}/pos-clockout`;
 const RESET_API_URL = `${N8N_WEBHOOK_BASE}/pos-reset-data`;
+const ORDER_API_URL = `${N8N_WEBHOOK_BASE}/pos-order`;
+const SHIFT_IMPORT_URL = `${N8N_WEBHOOK_BASE}/pos-shift-import`;
 
 const LEDGER_API_URL = `${N8N_WEBHOOK_BASE}/pos-ledger-data`;
 const EXPENSES_API_URL = `${N8N_WEBHOOK_BASE}/pos-expenses`;
@@ -2280,6 +2283,338 @@ function AccountsTab({ notify }) {
   );
 }
 
+// ---------- Backup file (made when data is reset) and import ----------
+const BACKUP_APP = "cafe-brewm-backup";
+
+function buildBackupFile(orders, shifts, inventory, expenses) {
+  return JSON.stringify(
+    { app: BACKUP_APP, version: 1, exportedAt: new Date().toISOString(), orders, shifts, inventory, expenses },
+    null,
+    1
+  );
+}
+
+function downloadTextFile(filename, text, type = "application/json") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Orders keep their day/date/time (Manila time) but not the exact timestamp, so rebuild it.
+function manilaIso(date, time) {
+  const m = String(time || "").match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || "")) || !m) return null;
+  let h = Number(m[1]) % 12;
+  if (/pm/i.test(m[3] || "") || (!m[3] && Number(m[1]) >= 12)) h += 12;
+  const d = new Date(`${date}T${String(h).padStart(2, "0")}:${m[2]}:00+08:00`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+// "Latte (Hot, 12oz) x2, Burger x1" back to [{ name, qty }]. A name may contain commas.
+function parseItemsText(text) {
+  const out = [];
+  const re = /(.+?) x(\d+)(?:, |$)/g;
+  let m;
+  while ((m = re.exec(String(text || ""))) !== null) out.push({ name: m[1].trim(), qty: Number(m[2]), price: 0 });
+  return out;
+}
+
+async function sendJson(url, body) {
+  const res = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.success === false) throw new Error("rejected");
+  return data;
+}
+
+// Turns a backup file into what can be restored. Returns { error } for a file that isn't a backup.
+function planImport(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { error: "This file can't be read. Choose the .json backup that was downloaded when the data was reset." };
+  }
+  if (!data || data.app !== BACKUP_APP || data.version !== 1) {
+    return { error: "This isn't a Cafe Brewm backup. Choose the .json file from the reset (the PDF can't be imported)." };
+  }
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const orders = [];
+  let badOrders = 0;
+  for (const o of list(data.orders)) {
+    const items = parseItemsText(o.items);
+    const placedAt = manilaIso(o.date, o.time);
+    if (!o.orderNumber || !items.length || !(Number(o.total) > 0) || !placedAt) {
+      badOrders++;
+      continue;
+    }
+    orders.push({
+      clientId: `import-${o.orderNumber}-${o.date}-${o.time}`,
+      placedAt,
+      orderNumber: Number(o.orderNumber),
+      customerName: o.customer || "Guest",
+      items,
+      subtotal: Number(o.subtotal) || 0,
+      discountAmount: Number(o.discount) || 0,
+      tax: Number(o.tax) || 0,
+      total: Number(o.total) || 0,
+      cost: Number(o.cost) || 0,
+      profit: Number(o.profit) || 0,
+      paymentMethod: o.paymentMethod || "Cash",
+      orderType: o.orderType || "Dine-in",
+      note: o.note || "",
+      staffName: o.staff || "Unknown",
+    });
+  }
+  return {
+    orders,
+    badOrders,
+    shifts: list(data.shifts),
+    inventory: list(data.inventory).filter((i) => i && i.name),
+    expenses: list(data.expenses).filter((e) => e && e.description && Number(e.amount) > 0),
+    exportedAt: data.exportedAt || "",
+  };
+}
+
+function ImportBackupModal({ onClose }) {
+  const [plan, setPlan] = useState(null);
+  const [error, setError] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [stage, setStage] = useState("pick"); // pick | ready | working | done
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [result, setResult] = useState(null);
+
+  function pickFile(file) {
+    if (!file) return;
+    setFileName(file.name);
+    setError("");
+    setPlan(null);
+    if (file.size > 25 * 1024 * 1024) {
+      setError("This file is too big to be a backup.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const p = planImport(String(reader.result || ""));
+      if (p.error) setError(p.error);
+      else {
+        setPlan(p);
+        setStage("ready");
+      }
+    };
+    reader.onerror = () => setError("Couldn't read the file.");
+    reader.readAsText(file);
+  }
+
+  async function run() {
+    if (!plan || stage !== "ready") return;
+    setStage("working");
+    const res = {
+      orders: { ok: 0, failed: 0 },
+      inventory: { ok: 0, skipped: 0, failed: 0 },
+      expenses: { ok: 0, skipped: 0, failed: 0 },
+      shifts: { ok: 0, failed: 0, unsupported: false },
+    };
+    const total = plan.inventory.length + plan.expenses.length + plan.orders.length;
+    let done = 0;
+    const tick = () => setProgress({ done: ++done, total });
+    setProgress({ done: 0, total });
+
+    // Stock: only items that are missing now (adding to an item that already has stock would double it).
+    const haveStock = new Set(
+      ((await apiFetch(INVENTORY_API_URL).then((r) => r.json()).catch(() => ({ items: [] }))).items || []).map((i) => normName(i.name))
+    );
+    for (const it of plan.inventory) {
+      if (haveStock.has(normName(it.name))) res.inventory.skipped++;
+      else {
+        try {
+          await sendJson(INVENTORY_API_URL, {
+            name: it.name,
+            category: it.category || "Uncategorized",
+            quantityDelta: Number(it.quantity) || 0,
+            unit: it.unit || "pcs",
+            lowStockThreshold: Number(it.lowStockThreshold) || 0,
+          });
+          res.inventory.ok++;
+        } catch {
+          res.inventory.failed++;
+        }
+      }
+      tick();
+    }
+
+    const haveExp = new Set(
+      ((await apiFetch(EXPENSES_API_URL).then((r) => r.json()).catch(() => ({ expenses: [] }))).expenses || []).map(
+        (e) => `${e.date}|${e.description}|${Number(e.amount)}`
+      )
+    );
+    for (const e of plan.expenses) {
+      if (haveExp.has(`${e.date}|${e.description}|${Number(e.amount)}`)) res.expenses.skipped++;
+      else {
+        try {
+          await sendJson(EXPENSES_API_URL, { action: "add", description: e.description, category: e.category, amount: Number(e.amount), date: e.date });
+          res.expenses.ok++;
+        } catch {
+          res.expenses.failed++;
+        }
+      }
+      tick();
+    }
+
+    // Orders: the server ignores an order it already has, so importing the same file twice is safe.
+    let next = 0;
+    const worker = async () => {
+      while (next < plan.orders.length) {
+        const o = plan.orders[next++];
+        try {
+          await sendJson(ORDER_API_URL, o);
+          res.orders.ok++;
+        } catch {
+          res.orders.failed++;
+        }
+        tick();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+
+    if (plan.shifts.length) {
+      try {
+        await sendJson(SHIFT_IMPORT_URL, { shifts: plan.shifts });
+        res.shifts.ok = plan.shifts.length;
+      } catch {
+        res.shifts.failed = plan.shifts.length;
+        res.shifts.unsupported = true;
+      }
+    }
+
+    logHistory({
+      action: "import",
+      target: fileName || "backup",
+      summary: `Imported a backup: ${res.orders.ok} orders, ${res.inventory.ok} stock items, ${res.expenses.ok} expenses${res.shifts.ok ? `, ${res.shifts.ok} shifts` : ""}`,
+      payload: { orders: res.orders.ok, inventory: res.inventory.ok, expenses: res.expenses.ok, shifts: res.shifts.ok },
+    });
+    setResult(res);
+    setStage("done");
+  }
+
+  const row = (label, value) => (
+    <div className="flex items-center justify-between text-xs">
+      <span className="text-neutral-500 font-medium">{label}</span>
+      <span className="font-mono-num font-semibold text-neutral-800">{value}</span>
+    </div>
+  );
+
+  return (
+    <ModalPortal>
+      <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-4 my-auto">
+        <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Import Backup</h3>
+          {stage !== "working" && (
+            <button onClick={onClose} className="text-neutral-400 hover:text-neutral-800 p-1">
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        {(stage === "pick" || stage === "ready") && (
+          <div className="space-y-3">
+            <p className="text-xs text-neutral-500">
+              Choose the <span className="font-semibold text-neutral-700">.json</span> backup that was downloaded when the data was reset. It brings
+              back orders, customers, stock and expenses.
+            </p>
+            <input
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => pickFile(e.target.files?.[0])}
+              className="text-[11px] text-neutral-500 file:mr-2 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-1.5 file:text-[11px] file:font-semibold file:text-neutral-700 hover:file:bg-neutral-200"
+            />
+            {error && <p className="text-[11px] text-rose-500">{error}</p>}
+            {plan && (
+              <div className="rounded-xl bg-neutral-50 border border-neutral-200/70 px-3.5 py-3 space-y-1.5">
+                {plan.exportedAt && row("Backup made", new Date(plan.exportedAt).toLocaleString("en-US"))}
+                {row("Orders to restore", plan.orders.length)}
+                {plan.badOrders > 0 && row("Orders that can't be restored", plan.badOrders)}
+                {row("Stock items", plan.inventory.length)}
+                {row("Expenses", plan.expenses.length)}
+                {row("Staff shifts", plan.shifts.length)}
+                <p className="text-[11px] text-neutral-400 pt-1">
+                  Stock items you already have are kept as they are, and orders or expenses that are already here are not added twice.
+                </p>
+              </div>
+            )}
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                onClick={onClose}
+                className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={run}
+                disabled={stage !== "ready"}
+                className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
+              >
+                Restore data
+              </button>
+            </div>
+          </div>
+        )}
+
+        {stage === "working" && (
+          <div className="py-4 text-center">
+            <RefreshCw className="h-6 w-6 mx-auto mb-3 text-neutral-900 animate-spin" />
+            <p className="text-xs font-semibold text-neutral-900 mb-1">Restoring… {progress.done} of {progress.total}</p>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-100 mb-2">
+              <div
+                className="h-full bg-neutral-900 rounded-full transition-all"
+                style={{ width: `${progress.total ? Math.round((progress.done / progress.total) * 100) : 0}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-neutral-400">Please don't close or refresh this tab.</p>
+          </div>
+        )}
+
+        {stage === "done" && result && (
+          <div className="space-y-3">
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200/70 px-3.5 py-3 space-y-1.5">
+              {row("Orders restored", result.orders.ok)}
+              {row("Stock items restored", result.inventory.ok)}
+              {row("Expenses restored", result.expenses.ok)}
+              {result.shifts.ok > 0 && row("Staff shifts restored", result.shifts.ok)}
+            </div>
+            {(result.orders.failed > 0 || result.inventory.failed > 0 || result.expenses.failed > 0) && (
+              <p className="text-[11px] text-rose-500">
+                Some records didn't go through ({result.orders.failed} orders, {result.inventory.failed} stock items, {result.expenses.failed} expenses).
+                You can run the import again; what is already restored won't be added twice.
+              </p>
+            )}
+            {(result.inventory.skipped > 0 || result.expenses.skipped > 0) && (
+              <p className="text-[11px] text-neutral-400">
+                Already here and left alone: {result.inventory.skipped} stock items, {result.expenses.skipped} expenses.
+              </p>
+            )}
+            {result.shifts.unsupported && (
+              <p className="text-[11px] text-amber-600">
+                The staff shifts in this backup were not restored: the server doesn't support restoring shifts yet. They stay safe in the backup file.
+              </p>
+            )}
+            <button
+              onClick={() => window.location.reload()}
+              className="w-full rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-semibold py-2 transition-colors"
+            >
+              Done
+            </button>
+          </div>
+        )}
+      </div>
+    </ModalPortal>
+  );
+}
+
 const HISTORY_LABELS = {
   stock_add: { label: "Stock added", tone: "bg-emerald-50 text-emerald-700 border-emerald-200/60", filter: "stock" },
   stock_delete: { label: "Stock deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "stock" },
@@ -2290,6 +2625,7 @@ const HISTORY_LABELS = {
   product_delete: { label: "Product deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "products" },
   account_add: { label: "Account added", tone: "bg-sky-50 text-sky-700 border-sky-200/60", filter: "accounts" },
   account_reset: { label: "Password reset", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "accounts" },
+  import: { label: "Backup imported", tone: "bg-sky-50 text-sky-700 border-sky-200/60", filter: "reset" },
   account_delete: { label: "Account deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "accounts" },
   staff_logout: { label: "Staff logged out", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "accounts" },
 };
@@ -3416,6 +3752,7 @@ export default function LedgerDashboard() {
   const [pageSize, setPageSize] = useState(25);
   const [detailOrder, setDetailOrder] = useState(null);
   const [resetOpen, setResetOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [resetConfirmText, setResetConfirmText] = useState("");
   const [resetLoading, setResetLoading] = useState(false);
   const [resetError, setResetError] = useState(null);
@@ -3772,8 +4109,13 @@ export default function LedgerDashboard() {
 
       try {
         await downloadFullBackupPdf(allOrders, allShifts, allInventory, allExpenses);
+        // The .json is the one that can be imported back with "Import Backup".
+        downloadTextFile(
+          `cafe-brewm-backup-${new Date().toISOString().slice(0, 10)}.json`,
+          buildBackupFile(allOrders, allShifts, allInventory, allExpenses)
+        );
       } catch (pdfErr) {
-        setResetError("Couldn't generate the backup PDF (connection issue). Nothing was deleted — check your connection and try again.");
+        setResetError("Couldn't generate the backup files (connection issue). Nothing was deleted — check your connection and try again.");
         setResetLoading(false);
         return;
       }
@@ -3797,7 +4139,7 @@ export default function LedgerDashboard() {
       await logHistory({
         action: "reset",
         target: "All data",
-        summary: `Reset all data (${allOrders.length} orders, ${allShifts.length} shifts, ${allInventory.length} stock items, ${allExpenses.length} expenses). A backup PDF was downloaded.`,
+        summary: `Reset all data (${allOrders.length} orders, ${allShifts.length} shifts, ${allInventory.length} stock items, ${allExpenses.length} expenses). A backup PDF and an importable .json backup were downloaded.`,
         payload: { orders: allOrders.length, shifts: allShifts.length, inventory: allInventory.length, expenses: allExpenses.length },
       });
       window.location.reload();
@@ -3865,6 +4207,13 @@ export default function LedgerDashboard() {
               Export CSV
             </button>
             <button
+              onClick={() => setImportOpen(true)}
+              className="flex items-center gap-1.5 rounded-xl border border-neutral-200/80 bg-white text-xs font-semibold text-neutral-700 px-3.5 py-2 hover:bg-neutral-50 shadow-sm transition-all"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Import Backup
+            </button>
+            <button
               onClick={() => { setResetOpen(true); setResetConfirmText(""); setResetError(null); }}
               className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/50 text-xs font-semibold text-rose-600 px-3.5 py-2 hover:bg-rose-100/60 transition-all"
             >
@@ -3882,6 +4231,8 @@ export default function LedgerDashboard() {
         </header>
 
         {/* Reset Confirmation Modal */}
+        {importOpen && <ImportBackupModal onClose={() => setImportOpen(false)} />}
+
         {resetOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4 animate-fade-in">
             <div className="w-full max-w-md rounded-3xl border border-neutral-200 bg-white shadow-2xl p-6">
@@ -3900,8 +4251,8 @@ export default function LedgerDashboard() {
                     <h3 className="text-base font-bold text-neutral-900">Reset all store records?</h3>
                   </div>
                   <p className="text-xs text-neutral-600 mb-4 leading-relaxed">
-                    This will permanently clear orders, customers, shifts, inventory, and expenses from the database. A comprehensive backup PDF will
-                    automatically be generated and downloaded for your archives.
+                    This will permanently clear orders, customers, shifts, inventory, and expenses from the database. A backup PDF and a .json backup file
+                    are downloaded first. Keep the .json: Import Backup can bring the data back if something goes wrong.
                   </p>
                   {resetError && <p className="text-xs text-rose-600 mb-3 font-semibold">{resetError}</p>}
                   <label className="text-xs font-semibold text-neutral-600 mb-1.5 block">
