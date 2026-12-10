@@ -374,7 +374,20 @@ function StaffLoginScreen({ onLogin, initialMessage = "" }) {
     setBusy(true);
     try {
       const data = await staffCall({ action: "login", name: user, hash });
-      if (!data.success) return setError("Incorrect username or password. Please try again.");
+      if (!data.success) {
+        if (data.disabled) {
+          // A disabled account must not sign in offline on this device either.
+          try {
+            const cache = readStaffCache();
+            delete cache[user.toLowerCase()];
+            localStorage.setItem(STAFF_CACHE_KEY, JSON.stringify(cache));
+          } catch {
+            // ignore
+          }
+          return setError("This account is disabled. Please contact the admin.");
+        }
+        return setError("Incorrect username or password. Please try again.");
+      }
       try {
         localStorage.setItem(STAFF_CACHE_KEY, JSON.stringify({ ...readStaffCache(), [data.name.toLowerCase()]: hash }));
       } catch {

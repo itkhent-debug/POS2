@@ -63,6 +63,7 @@ const SHIFT_IMPORT_URL = `${N8N_WEBHOOK_BASE}/pos-shift-import`;
 const LEDGER_API_URL = `${N8N_WEBHOOK_BASE}/pos-ledger-data`;
 const EXPENSES_API_URL = `${N8N_WEBHOOK_BASE}/pos-expenses`;
 const ADMIN_USERNAME = "admincaffe";
+const CUSTOM_ITEM = "__custom__"; // dropdown value for "+ Custom item…"
 const ADMIN_PASSWORD = "caffeprox12";
 const AUTH_KEY = "cafe-brewm-ledger-auth";
 const SESSION_LOG_URL = `${N8N_WEBHOOK_BASE}/pos-session-log`;
@@ -1194,25 +1195,42 @@ function InventoryTab() {
   const [error, setError] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const emptyForm = { name: "", quantity: "", lowStockThreshold: "" };
+  const emptyForm = { name: "", quantity: "", lowStockThreshold: "", customName: "", customCategory: STOCK_CATEGORIES[0], customUnit: STOCK_UNITS[0] };
   const [form, setForm] = useState(emptyForm);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const catalogItem = STOCK_CATALOG.find((c) => c.name === form.name);
+  // Items the admin added themselves (not in the standard list): restock them from the same dropdown.
+  const customItems = items.filter((it) => !STOCK_CATALOG.some((c) => normName(c.name) === normName(it.name)));
+  const isCustomNew = form.name === CUSTOM_ITEM;
+  const existingCustom = !catalogItem && !isCustomNew ? customItems.find((it) => it.name === form.name) : null;
+  const customNameTrim = form.customName.trim();
+  const customNameTaken = isCustomNew && [...STOCK_CATALOG, ...items].some((x) => normName(x.name) === normName(customNameTrim));
+  const customNameOk = customNameTrim.length >= 2 && customNameTrim.length <= 40 && !customNameTaken;
+  // What will be saved: a standard item, an existing custom item, or a new custom item.
+  const target = catalogItem
+    ? { name: catalogItem.name, category: catalogItem.category, unit: catalogItem.unit }
+    : existingCustom
+      ? { name: existingCustom.name, category: existingCustom.category || "Other", unit: existingCustom.unit || "pcs" }
+      : isCustomNew && customNameOk
+        ? { name: customNameTrim, category: form.customCategory, unit: form.customUnit }
+        : null;
   // Smallest amount that can be added is 0.001 (never 0 or negative).
   const qtyMin = 0.001;
   const qtyOk = Number(form.quantity) >= qtyMin - 1e-9;
 
   function openRestock(name = "") {
     const c = STOCK_CATALOG.find((x) => x.name === name);
-    setForm({ name, quantity: "", lowStockThreshold: c ? String(c.lowStock) : "" });
+    const ex = !c && name ? items.find((it) => it.name === name) : null;
+    setForm({ ...emptyForm, name, lowStockThreshold: c ? String(c.lowStock) : ex ? String(ex.lowStockThreshold ?? "") : "" });
     setError(null);
     setModalOpen(true);
   }
 
   function pickItem(name) {
     const c = STOCK_CATALOG.find((x) => x.name === name);
-    setForm((f) => ({ ...f, name, lowStockThreshold: c ? String(c.lowStock) : "" }));
+    const ex = !c && name ? items.find((it) => it.name === name) : null;
+    setForm((f) => ({ ...f, name, lowStockThreshold: c ? String(c.lowStock) : ex ? String(ex.lowStockThreshold ?? "") : "" }));
   }
 
   async function handleDelete() {
@@ -1273,31 +1291,31 @@ function InventoryTab() {
   async function handleSubmit(e) {
     e.preventDefault();
     const qty = Number(form.quantity);
-    if (!catalogItem || !qtyOk) return; // only listed items, and a valid quantity (never 0 or negative)
+    if (!target || !qtyOk) return; // a valid item, and a valid quantity (never 0 or negative)
     setSaving(true);
     try {
       await apiFetch(INVENTORY_API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: catalogItem.name,
-          category: catalogItem.category,
+          name: target.name,
+          category: target.category,
           quantityDelta: qty,
-          unit: catalogItem.unit,
+          unit: target.unit,
           lowStockThreshold: Math.max(0, Number(form.lowStockThreshold) || 0),
         }),
       });
-      const prev = items.find((it) => it.name === catalogItem.name);
+      const prev = items.find((it) => it.name === target.name);
       const beforeQty = prev ? Number(prev.quantity) : null;
       const afterQty = Math.round(((beforeQty || 0) + qty) * 10000) / 10000;
       logHistory({
         action: "stock_add",
-        target: catalogItem.name,
-        summary: `Added ${qty} ${catalogItem.unit} to ${catalogItem.name} (${beforeQty ?? 0} → ${afterQty} ${catalogItem.unit})`,
+        target: target.name,
+        summary: `Added ${qty} ${target.unit} to ${target.name} (${beforeQty ?? 0} → ${afterQty} ${target.unit})`,
         payload: {
-          name: catalogItem.name,
-          category: catalogItem.category,
-          unit: catalogItem.unit,
+          name: target.name,
+          category: target.category,
+          unit: target.unit,
           qty,
           before: beforeQty,
           after: afterQty,
@@ -1337,7 +1355,7 @@ function InventoryTab() {
             className="flex items-center gap-1.5 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-semibold px-4 py-2 shadow-sm transition-all"
           >
             <Plus className="h-3.5 w-3.5" />
-            Restock
+            Add / Restock
           </button>
         </div>
       </div>
@@ -1374,7 +1392,7 @@ function InventoryTab() {
               {!loading && !error && items.length === 0 && (
                 <tr>
                   <td colSpan={7} className="text-center py-12 text-neutral-400">
-                    No items in inventory. Click "Restock" to start.
+                    No items in inventory. Click "Add / Restock" to start.
                   </td>
                 </tr>
               )}
@@ -1406,7 +1424,7 @@ function InventoryTab() {
                       </td>
                       <td className="px-5 py-3.5 text-right whitespace-nowrap">
                         <button
-                          onClick={() => openRestock(STOCK_CATALOG.find((c) => normName(c.name) === normName(it.name))?.name || "")}
+                          onClick={() => openRestock(STOCK_CATALOG.find((c) => normName(c.name) === normName(it.name))?.name || it.name)}
                           className="inline-flex items-center gap-1 text-neutral-700 hover:text-black font-semibold text-[11px] bg-neutral-100 hover:bg-neutral-200 px-2.5 py-1 rounded-lg transition-colors"
                           title="Restock"
                         >
@@ -1472,7 +1490,7 @@ function InventoryTab() {
         <ModalPortal>
           <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-4 my-auto">
             <div className="flex items-center justify-between mb-2.5">
-              <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Restock Supply</h3>
+              <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Add or Restock Supply</h3>
               <button onClick={() => setModalOpen(false)} className="text-neutral-400 hover:text-neutral-800 p-1">
                 <X className="h-4 w-4" />
               </button>
@@ -1491,21 +1509,48 @@ function InventoryTab() {
                       {c.name}
                     </option>
                   ))}
+                  {customItems.length > 0 && (
+                    <optgroup label="Your custom items">
+                      {customItems.map((it) => (
+                        <option key={it.name} value={it.name}>
+                          {it.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <option value={CUSTOM_ITEM}>+ Custom item…</option>
                 </select>
               </div>
+              {isCustomNew && (
+                <div>
+                  <label className="text-xs font-semibold text-neutral-600 mb-1 block">Custom item name</label>
+                  <input
+                    value={form.customName}
+                    onChange={(e) => setForm((f) => ({ ...f, customName: e.target.value }))}
+                    maxLength={40}
+                    placeholder="e.g. Caramel Syrup"
+                    autoFocus
+                    className="w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                  />
+                  {customNameTaken && (
+                    <p className="text-[11px] text-rose-500 mt-1">That item already exists. Pick it from the list to restock it.</p>
+                  )}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-neutral-600 mb-1 block">Category</label>
                   <div className="relative">
-                  <Lock className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-500" />
+                  {!isCustomNew && <Lock className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-500" />}
                   <select
-                    value={catalogItem?.category || ""}
-                    disabled
-                    title="Locked: fixed for each item"
-                    className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-1.5 text-xs text-neutral-600 outline-none"
+                    value={isCustomNew ? form.customCategory : target?.category || ""}
+                    disabled={!isCustomNew}
+                    onChange={(e) => setForm((f) => ({ ...f, customCategory: e.target.value }))}
+                    title={isCustomNew ? undefined : "Locked: fixed for each item"}
+                    className={`w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none ${isCustomNew ? "bg-white focus:border-neutral-900" : "bg-neutral-50 text-neutral-600"}`}
                   >
                     <option value="">—</option>
-                    {STOCK_CATEGORIES.map((c) => (
+                    {[...STOCK_CATEGORIES, "Other"].map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -1516,12 +1561,13 @@ function InventoryTab() {
                 <div>
                   <label className="text-xs font-semibold text-neutral-600 mb-1 block">Unit</label>
                   <div className="relative">
-                  <Lock className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-500" />
+                  {!isCustomNew && <Lock className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-500" />}
                   <select
-                    value={catalogItem?.unit || ""}
-                    disabled
-                    title="Locked: fixed for each item"
-                    className="w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-1.5 text-xs text-neutral-600 outline-none"
+                    value={isCustomNew ? form.customUnit : target?.unit || ""}
+                    disabled={!isCustomNew}
+                    onChange={(e) => setForm((f) => ({ ...f, customUnit: e.target.value }))}
+                    title={isCustomNew ? undefined : "Locked: fixed for each item"}
+                    className={`w-full rounded-xl border border-neutral-200 px-3 py-1.5 text-xs outline-none ${isCustomNew ? "bg-white focus:border-neutral-900" : "bg-neutral-50 text-neutral-600"}`}
                   >
                     <option value="">—</option>
                     {STOCK_UNITS.map((u) => (
@@ -1561,7 +1607,12 @@ function InventoryTab() {
               {form.quantity !== "" && !qtyOk && (
                 <p className="text-[11px] text-rose-500 -mt-1">
                   Minimum is {qtyMin}
-                  {catalogItem ? ` ${catalogItem.unit}` : ""}.
+                  {target ? ` ${target.unit}` : ""}.
+                </p>
+              )}
+              {isCustomNew && (
+                <p className="text-[11px] text-neutral-400">
+                  A custom item is tracked in stock only. To have it deducted automatically, name it exactly like a menu product (1 is deducted per sale).
                 </p>
               )}
               <div className="flex items-center gap-2 pt-1">
@@ -1574,12 +1625,12 @@ function InventoryTab() {
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || !catalogItem || !qtyOk}
+                  disabled={saving || !target || !qtyOk}
                   className="flex-1 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
                 >
                   {saving ? (
                     "Saving..."
-                  ) : !catalogItem || !qtyOk ? (
+                  ) : !target || !qtyOk ? (
                     <span className="inline-flex items-center justify-center gap-1.5">
                       <Lock className="h-3 w-3" /> Save Stock
                     </span>
@@ -2066,7 +2117,7 @@ function AccountsTab({ notify }) {
   const [saving, setSaving] = useState(false);
   const [resetTarget, setResetTarget] = useState(null);
   const [resetPw, setResetPw] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [disableTarget, setDisableTarget] = useState(null);
   const [working, setWorking] = useState(false);
 
   async function load({ silent = false } = {}) {
@@ -2128,19 +2179,37 @@ function AccountsTab({ notify }) {
     }
   }
 
-  async function handleDelete() {
-    if (!deleteTarget) return;
+  // An account is disabled, not deleted: it can't sign in, its history stays, and it can be reactivated.
+  async function setAccountDisabled(account, disabled) {
     setWorking(true);
     try {
-      const data = await staffAdmin({ action: "delete", name: deleteTarget.name });
-      if (!data.success) throw new Error(data.message);
-      logHistory({ action: "account_delete", target: deleteTarget.name, summary: `Deleted staff account “${deleteTarget.name}”`, payload: { name: deleteTarget.name } });
-      notify(`Account ${deleteTarget.name} deleted`);
-      setDeleteTarget(null);
+      const data = await staffAdmin({ action: disabled ? "disable" : "enable", name: account.name });
+      if (!data.success) {
+        throw new Error(data.message === "Unknown action." ? "The server needs an update before accounts can be disabled." : data.message);
+      }
+      if (disabled) {
+        // If they are on duty, close their shift too so their POS signs out right away.
+        try {
+          const shifts = (await apiFetch(SHIFTS_API_URL).then((r) => r.json())).shifts || [];
+          if (shifts.some((x) => x.staffName === account.name && x.status === "active")) {
+            await apiFetch(CLOCKOUT_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ staffName: account.name }) });
+          }
+        } catch {
+          // the account is disabled either way
+        }
+      }
+      logHistory({
+        action: disabled ? "account_disable" : "account_enable",
+        target: account.name,
+        summary: `${disabled ? "Disabled" : "Reactivated"} staff account “${account.name}”`,
+        payload: { name: account.name },
+      });
+      notify(disabled ? `${account.name} is disabled` : `${account.name} is active again`);
+      setDisableTarget(null);
       await load();
     } catch (err) {
-      notify(err.message || "Couldn't delete the account.", "error");
-      setDeleteTarget(null);
+      notify(err.message || "Couldn't update the account.", "error");
+      setDisableTarget(null);
     } finally {
       setWorking(false);
     }
@@ -2153,7 +2222,7 @@ function AccountsTab({ notify }) {
       <div>
         <h2 className="text-base font-bold text-neutral-900 tracking-tight">Staff Accounts</h2>
         <p className="text-xs text-neutral-400">
-          Create a login for a new hire. Staff can also create their own account or change their password on the POS login screen.
+          Create a login for a new hire. Disable an account to stop it signing in; it can be reactivated any time and its history stays.
         </p>
       </div>
 
@@ -2185,6 +2254,7 @@ function AccountsTab({ notify }) {
             <thead>
               <tr className="border-b border-neutral-100 bg-neutral-50/60 text-neutral-400 uppercase tracking-wider font-semibold">
                 <th className="text-left px-5 py-3.5">Username</th>
+                <th className="text-left px-4 py-3.5">Status</th>
                 <th className="text-left px-4 py-3.5">Created</th>
                 <th className="text-right px-5 py-3.5">Actions</th>
               </tr>
@@ -2192,24 +2262,34 @@ function AccountsTab({ notify }) {
             <tbody className="divide-y divide-neutral-100">
               {loading && (
                 <tr>
-                  <td colSpan={3} className="text-center py-12 text-neutral-400">Loading accounts...</td>
+                  <td colSpan={4} className="text-center py-12 text-neutral-400">Loading accounts...</td>
                 </tr>
               )}
               {!loading && error && (
                 <tr>
-                  <td colSpan={3} className="text-center py-12 text-rose-500 font-medium">{error}</td>
+                  <td colSpan={4} className="text-center py-12 text-rose-500 font-medium">{error}</td>
                 </tr>
               )}
               {!loading && !error && accounts.length === 0 && (
                 <tr>
-                  <td colSpan={3} className="text-center py-12 text-neutral-400">No staff accounts yet.</td>
+                  <td colSpan={4} className="text-center py-12 text-neutral-400">No staff accounts yet.</td>
                 </tr>
               )}
               {!loading &&
                 !error &&
                 accounts.map((a) => (
-                  <tr key={a.name} className="hover:bg-neutral-50/60 transition-colors">
-                    <td className="px-5 py-3 font-semibold text-neutral-900">{a.name}</td>
+                  <tr key={a.name} className={`hover:bg-neutral-50/60 transition-colors ${a.disabled ? "bg-neutral-50/70" : ""}`}>
+                    <td className={`px-5 py-3 font-semibold ${a.disabled ? "text-neutral-400 line-through" : "text-neutral-900"}`}>{a.name}</td>
+                    <td className="px-4 py-3">
+                      {a.disabled ? (
+                        <span className="inline-flex items-center rounded-full bg-neutral-100 text-neutral-500 text-[11px] font-semibold px-2.5 py-0.5">Disabled</span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-semibold px-2.5 py-0.5 border border-emerald-200/60">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                          Active
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-neutral-500 whitespace-nowrap">{formatManila(a.createdAt)}</td>
                     <td className="px-5 py-3 text-right whitespace-nowrap">
                       <button
@@ -2221,12 +2301,22 @@ function AccountsTab({ notify }) {
                       >
                         <Lock className="h-3 w-3" /> Reset password
                       </button>
-                      <button
-                        onClick={() => setDeleteTarget(a)}
-                        className="ml-1.5 inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-semibold text-[11px] bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg transition-colors"
-                      >
-                        <Trash2 className="h-3 w-3" /> Delete
-                      </button>
+                      {a.disabled ? (
+                        <button
+                          onClick={() => setAccountDisabled(a, false)}
+                          disabled={working}
+                          className="ml-1.5 inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 disabled:opacity-50 font-semibold text-[11px] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/60 px-2.5 py-1 rounded-lg transition-colors"
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> Reactivate
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => setDisableTarget(a)}
+                          className="ml-1.5 inline-flex items-center gap-1 text-amber-700 hover:text-amber-800 font-semibold text-[11px] bg-amber-50 hover:bg-amber-100 border border-amber-200/60 px-2.5 py-1 rounded-lg transition-colors"
+                        >
+                          <X className="h-3 w-3" /> Disable
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -2259,21 +2349,24 @@ function AccountsTab({ notify }) {
         </ModalPortal>
       )}
 
-      {deleteTarget && (
+      {disableTarget && (
         <ModalPortal>
           <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white shadow-2xl p-5 my-auto">
-            <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Delete account {deleteTarget.name}?</h3>
-            <p className="text-xs text-neutral-500 mt-2">They won't be able to sign in on the POS anymore. Their past shifts and orders stay in the ledger.</p>
+            <h3 className="text-sm font-bold text-neutral-900 tracking-tight">Disable account {disableTarget.name}?</h3>
+            <p className="text-xs text-neutral-500 mt-2">
+              They won't be able to sign in on the POS, and if they are on duty they are signed out now. Their shifts and orders stay in the
+              ledger, and you can reactivate the account any time.
+            </p>
             <div className="flex items-center gap-2 pt-4">
-              <button onClick={() => setDeleteTarget(null)} className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors">
+              <button onClick={() => setDisableTarget(null)} className="flex-1 rounded-xl border border-neutral-200 text-neutral-600 text-xs font-semibold py-2 hover:bg-neutral-50 transition-colors">
                 Cancel
               </button>
               <button
-                onClick={handleDelete}
+                onClick={() => setAccountDisabled(disableTarget, true)}
                 disabled={working}
-                className="flex-1 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
+                className="flex-1 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-neutral-300 text-white text-xs font-semibold py-2 transition-colors"
               >
-                {working ? "Deleting..." : "Delete"}
+                {working ? "Disabling..." : "Disable"}
               </button>
             </div>
           </div>
@@ -2627,6 +2720,8 @@ const HISTORY_LABELS = {
   account_reset: { label: "Password reset", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "accounts" },
   import: { label: "Backup imported", tone: "bg-sky-50 text-sky-700 border-sky-200/60", filter: "reset" },
   account_delete: { label: "Account deleted", tone: "bg-rose-50 text-rose-700 border-rose-200/60", filter: "accounts" },
+  account_disable: { label: "Account disabled", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "accounts" },
+  account_enable: { label: "Account reactivated", tone: "bg-emerald-50 text-emerald-700 border-emerald-200/60", filter: "accounts" },
   staff_logout: { label: "Staff logged out", tone: "bg-amber-50 text-amber-700 border-amber-200/60", filter: "accounts" },
 };
 const HISTORY_UNDOABLE = ["stock_add", "stock_delete", "expense_add", "expense_delete", "product_add"];
