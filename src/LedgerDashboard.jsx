@@ -1194,7 +1194,7 @@ function InventoryTab() {
   const [error, setError] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const emptyForm = { name: "", quantity: "", lowStockThreshold: "", customCategory: STOCK_CATEGORIES[0], customUnit: STOCK_UNITS[0] };
+  const emptyForm = { name: "", pick: "", newName: "", quantity: "", lowStockThreshold: "", customCategory: STOCK_CATEGORIES[0], customUnit: STOCK_UNITS[0] };
   const [form, setForm] = useState(emptyForm);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
@@ -1220,17 +1220,21 @@ function InventoryTab() {
   function openRestock(name = "") {
     const c = STOCK_CATALOG.find((x) => x.name === name);
     const ex = !c && name ? items.find((it) => it.name === name) : null;
-    setForm({ ...emptyForm, name, lowStockThreshold: c ? String(c.lowStock) : ex ? String(ex.lowStockThreshold ?? "") : "" });
+    setForm({ ...emptyForm, name, pick: name, lowStockThreshold: c ? String(c.lowStock) : ex ? String(ex.lowStockThreshold ?? "") : "" });
     setError(null);
     setModalOpen(true);
   }
 
-  function pickItem(name) {
+  // Two ways to name the item: pick one from the list, or type a new name in the box below it.
+  // Whichever was used last is the item; the other box is cleared.
+  function pickItem(name, typed = false) {
     const c = STOCK_CATALOG.find((x) => normName(x.name) === normName(name));
     const ex = !c && name.trim() ? items.find((it) => normName(it.name) === normName(name)) : null;
     setForm((f) => ({
       ...f,
       name,
+      pick: typed ? "" : name,
+      newName: typed ? name : "",
       // fill the low-stock level when the name matches a known item; keep what was typed otherwise
       lowStockThreshold: c ? String(c.lowStock) : ex ? String(ex.lowStockThreshold ?? "") : f.lowStockThreshold,
     }));
@@ -1501,26 +1505,41 @@ function InventoryTab() {
             <form onSubmit={handleSubmit} className="space-y-2.5">
               <div>
                 <label className="text-xs font-semibold text-neutral-600 mb-1 block">Item Name</label>
-                <input
-                  list="stock-item-names"
-                  value={form.name}
+                <select
+                  value={form.pick}
                   onChange={(e) => pickItem(e.target.value)}
+                  className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
+                >
+                  <option value="">Select an item…</option>
+                  {STOCK_CATALOG.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                  {customItems.length > 0 && (
+                    <optgroup label="Your custom items">
+                      {customItems.map((it) => (
+                        <option key={it.name} value={it.name}>
+                          {it.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-neutral-600 mb-1 block">Or type a new item name</label>
+                <input
+                  value={form.newName}
+                  onChange={(e) => pickItem(e.target.value, true)}
                   maxLength={40}
-                  placeholder="Select an item or type a new name…"
+                  placeholder="e.g. Caramel Syrup"
                   autoComplete="off"
                   className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-neutral-900 transition-colors"
                 />
-                <datalist id="stock-item-names">
-                  {STOCK_CATALOG.map((c) => (
-                    <option key={c.name} value={c.name} />
-                  ))}
-                  {customItems.map((it) => (
-                    <option key={it.name} value={it.name} />
-                  ))}
-                </datalist>
                 {isCustomNew && (
                   <p className="text-[11px] text-neutral-400 mt-1">
-                    {customNameOk ? "New item: choose its category and unit below." : "Use 2 to 40 characters for the name."}
+                    {customNameOk ? "Custom item detected: choose its category and unit below." : "Use 2 to 40 characters for the name."}
                   </p>
                 )}
               </div>
