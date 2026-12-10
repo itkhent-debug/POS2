@@ -30,7 +30,8 @@ The user pasted their n8n API key, Supabase DB password and Groq key in chat. Th
 | POS AI Assistant (Groq) | 2btRj3IO6LikMhrP | POST ai-assistant (model openai/gpt-oss-120b) |
 | POS History | LqMbB4O9enOwCncG | POST pos-history-log, GET pos-history, POST pos-history-mark |
 | POS Products | BxcCwXzHRWtyWEmk | GET pos-products, POST pos-product-add, POST pos-product-delete |
-| POS Staff Accounts | ueSQT9MoQ7MZvDfA | POST pos-staff (`action: login|register|password|list|add|reset|delete`) |
+| POS Staff Accounts | ueSQT9MoQ7MZvDfA | POST pos-staff (`action: login|register|password|list|add|reset|delete|disable|enable`; disabled accounts cannot log in or change password) |
+| POS Shift Import | iFphMbPkmRwPFmt9 | POST pos-shift-import (`{shifts:[...]}`, restores closed shifts from a backup into the shifts table, skips duplicates by staffName+timeInTs) |
 | POS Supabase Sync | IQ2uRQeLrssfZ6oa | schedule, 5 min |
 
 JSON copies are in `n8n/` (gitignored). Unrelated workflows "Caloocan Urgent Bot" and "Realtime Location" belong to the user: do not touch.
@@ -64,3 +65,10 @@ Hit the production webhooks with an end-to-end script (clock in, orders incl. du
 
 ## Feature backlog the user may ask for
 Receipts/print, inventory auto-deduct on order + low-stock alert, top sellers/peak hours charts, end-of-day report to Slack/email, customer loyalty, cash-drawer count per shift, void/refund with approver, per-staff PIN, menu editor. Recommended first: inventory auto-deduct, end-of-day report, per-staff PIN.
+
+## Sizes, disable, backup (added 2026-12-10)
+- `pos_products` has a `sizes` string column (JSON `[{label,price}]`); GET pos-products returns it parsed. Products with sizes use their own labels/prices in the POS (no Hot/Iced); price shown is the lowest.
+- `pos_staff` has a boolean `disabled` column. Ledger > Accounts disables/reactivates (Delete was removed from the UI). POS login with a disabled account is refused and clears its offline cache.
+- Ledger Reset Data downloads a PDF plus a JSON backup (`app: cafe-brewm-backup`); Import Backup restores orders (pos-order), missing stock (pos-inventory), expenses (pos-expenses) and shifts (pos-shift-import).
+- Admin force log-out (Ledger > Staff) calls pos-clockout; the POS polls shifts every 10s, signs out and blocks orders once the shift is closed.
+- Webhook delete by `rowId` with a missing id deletes nothing (id 0). Data Tables API row delete: `DELETE /data-tables/{id}/rows/delete?filter=<json>`.
