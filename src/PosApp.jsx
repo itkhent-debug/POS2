@@ -198,6 +198,12 @@ const SIZE_OPTIONS = [
 ];
 // Sizes a product is sold in, as { label, price }. Products added by the admin carry their own sizes and
 // prices (none = one price, no size picker); the built-in menu uses SIZE_OPTIONS add-ons by category.
+// The message shown when stockBlock() stops a sale.
+function blockMessage(block) {
+  if (block.notSetUp) return `${block.item} isn't set up in Inventory yet. Ask the admin to add its stock first.`;
+  return `Not enough stock: ${block.item} is low (${block.left} ${block.unit} left).`;
+}
+
 function sizeListFor(p) {
   if (p.custom) return Array.isArray(p.sizes) ? p.sizes : [];
   if (TEMP_SIZE_CATEGORIES.includes(p.category) || SIZE_ONLY_CATEGORIES.includes(p.category)) {
@@ -932,7 +938,7 @@ export default function PosApp() {
       const product = line && allProducts.find((p) => p.id === line.productId);
       const block = product && stockBlock(product, line.size, inventory, cartUse);
       if (block) {
-        showToast(`Not enough stock: ${block.item} is low (${block.left} ${block.unit} left).`, "error");
+        showToast(blockMessage(block), "error");
         return;
       }
     }
@@ -956,7 +962,7 @@ export default function PosApp() {
     const name = mode === "tempSize" ? `${product.name} (${temp}, ${size})` : `${product.name} (${size})`;
     const block = stockBlock(product, size, inventory, cartUse);
     if (block) {
-      showToast(`Not enough stock: ${block.item} is low (${block.left} ${block.unit} left).`, "error");
+      showToast(blockMessage(block), "error");
       return;
     }
     addToCart({ id, name, price, image: product.image, productId: product.id, size });
@@ -1494,7 +1500,7 @@ export default function PosApp() {
                 <button
                   key={p.id}
                   disabled={!!block}
-                  title={block ? `${block.item} is low` : undefined}
+                  title={block ? (block.notSetUp ? "No ingredients set up in Inventory yet" : `${block.item} is low`) : undefined}
                   onClick={() => {
                     if (hasTempSize) {
                       setVariantModal({ product: p, mode: "tempSize", temp: "Hot", size: pSizes[0]?.label });
@@ -1517,7 +1523,7 @@ export default function PosApp() {
                   {block && (
                     <span className="stock-badge absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600 text-white text-[11px] font-bold shadow-md">
                       <Lock className="h-3 w-3" />
-                      {block.left <= 0 ? "Out of stock" : "Low stock"}
+                      {block.notSetUp ? "Not stocked yet" : block.left <= 0 ? "Out of stock" : "Low stock"}
                     </span>
                   )}
 

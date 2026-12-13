@@ -1797,7 +1797,7 @@ function ProductsTab({ notify }) {
           // can't verify; assume saved
         }
       }
-      if (sizesKept) notify(`Added ${form.name.trim()} to the POS menu`);
+      if (sizesKept) notify(`Added ${form.name.trim()}. It stays locked in the POS until you Restock an item named “${form.name.trim()}” in Inventory.`);
       else notify(`${form.name.trim()} was added but the server did not keep its sizes. The backend needs an update.`, "error");
       await load();
     } catch (err) {
@@ -2057,6 +2057,9 @@ function ProductsTab({ notify }) {
               </div>
               <p className="text-[11px] text-neutral-400">
                 Stock rules follow the category (for example, Milk Tea uses cups, lids, straws, milk and tea powder). Sizes named 12oz, 16oz or 24oz use more milk and coffee; other size names use the 12oz amounts.
+              </p>
+              <p className="text-[11px] text-amber-600 bg-amber-50 border border-amber-100 rounded-lg px-2.5 py-1.5">
+                A new product can't be ordered in the POS until its ingredients are in Inventory. After saving, go to Inventory › Restock and type “{form.name.trim() || "the product name"}” as the item name.
               </p>
               {formError && <p className="text-[11px] text-rose-500">{formError}</p>}
               <div className="flex items-center gap-2 pt-1">
@@ -2391,6 +2394,31 @@ function buildBackupFile(orders, shifts, inventory, expenses) {
     null,
     1
   );
+}
+
+// The PDF libraries load on demand. Retry a flaky connection a couple of times, and if the file can't be
+// saved as a download (some tablet / in-app browsers block it) open it in a tab instead.
+async function loadPdfTools() {
+  let lastErr;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const [pdf, table] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+      return { jsPDF: pdf.jsPDF, autoTable: table.default };
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 700 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function savePdf(doc, filename) {
+  try {
+    doc.save(filename);
+  } catch {
+    const url = doc.output("bloburl");
+    if (!window.open(url, "_blank")) window.location.href = url;
+  }
 }
 
 function downloadTextFile(filename, text, type = "application/json") {
@@ -3550,6 +3578,7 @@ function StaffTab() {
   const [logoutTarget, setLogoutTarget] = useState(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [pdfError, setPdfError] = useState("");
 
   // Admin clocks a staff member out. Their POS notices the closed shift and returns to the login screen.
   async function forceLogout() {
@@ -3605,9 +3634,18 @@ function StaffTab() {
   }, []);
   useAutoRefresh(load);
 
+  async function runPdf(make) {
+    setPdfError("");
+    try {
+      await make();
+    } catch (err) {
+      console.error("PDF download failed", err);
+      setPdfError("Couldn't make the PDF. Check your connection, refresh the page and try again.");
+    }
+  }
+
   async function downloadPdf(shift) {
-    const { jsPDF } = await import("jspdf");
-    const autoTable = (await import("jspdf-autotable")).default;
+    const { jsPDF, autoTable } = await loadPdfTools();
 
     const doc = new jsPDF();
     doc.setFontSize(16);
@@ -3635,12 +3673,11 @@ function StaffTab() {
       headStyles: { fillColor: [24, 24, 27] },
     });
 
-    doc.save(`shift-${shift.staffName}-${shift.dateIn}.pdf`);
+    savePdf(doc, `shift-${shift.staffName}-${shift.dateIn}.pdf`);
   }
 
   async function downloadAllPdf() {
-    const { jsPDF } = await import("jspdf");
-    const autoTable = (await import("jspdf-autotable")).default;
+    const { jsPDF, autoTable } = await loadPdfTools();
 
     const doc = new jsPDF();
     doc.setFontSize(16);
@@ -3669,7 +3706,7 @@ function StaffTab() {
       styles: { fontSize: 8 },
     });
 
-    doc.save(`staff-shift-log-${new Date().toISOString().slice(0, 10)}.pdf`);
+    savePdf(doc, `staff-shift-log-${new Date().toISOString().slice(0, 10)}.pdf`);
   }
 
   return (
@@ -3690,7 +3727,7 @@ function StaffTab() {
             Refresh
           </button>
           <button
-            onClick={downloadAllPdf}
+            onClick={() => runPdf(downloadAllPdf)}
             disabled={shifts.length === 0}
             className="flex items-center gap-1.5 rounded-xl bg-neutral-900 hover:bg-black disabled:bg-neutral-300 text-white text-xs font-semibold px-4 py-2 shadow-sm transition-all"
           >
@@ -3699,6 +3736,7 @@ function StaffTab() {
           </button>
         </div>
       </div>
+      {pdfError && <p className="text-xs font-semibold text-rose-600">{pdfError}</p>}
 
       <div className="rounded-2xl border border-neutral-200/80 bg-white shadow-subtle overflow-hidden">
         <div className="overflow-x-auto custom-scrollbar">
@@ -3790,7 +3828,7 @@ function StaffTab() {
                         </button>
                       )}
                       <button
-                        onClick={() => downloadPdf(s)}
+                        onClick={() => runPdf(() => downloadPdf(s))}
                         className="text-neutral-700 hover:text-black font-semibold text-[11px] bg-neutral-100 hover:bg-neutral-200 px-2.5 py-1 rounded-lg transition-colors"
                       >
                         PDF
@@ -4122,8 +4160,7 @@ export default function LedgerDashboard() {
   }
 
   async function downloadFullBackupPdf(allOrders, allShifts, allInventory, allExpenses) {
-    const { jsPDF } = await import("jspdf");
-    const autoTable = (await import("jspdf-autotable")).default;
+    const { jsPDF, autoTable } = await loadPdfTools();
 
     const doc = new jsPDF();
     const stamp = new Date().toLocaleString("en-US");
@@ -4190,7 +4227,7 @@ export default function LedgerDashboard() {
       });
     }
 
-    doc.save(`cafe-brewm-backup-${new Date().toISOString().slice(0, 10)}.pdf`);
+    savePdf(doc, `cafe-brewm-backup-${new Date().toISOString().slice(0, 10)}.pdf`);
   }
 
   async function handleResetConfirm() {
@@ -4208,17 +4245,24 @@ export default function LedgerDashboard() {
       const allInventory = inventoryRes.items || [];
       const allExpenses = expensesRes.expenses || [];
 
+      // The .json is the one that can be imported back with "Import Backup", so save it first. It has no
+      // library to load, so it works even when the PDF can't be made.
       try {
-        await downloadFullBackupPdf(allOrders, allShifts, allInventory, allExpenses);
-        // The .json is the one that can be imported back with "Import Backup".
         downloadTextFile(
           `cafe-brewm-backup-${new Date().toISOString().slice(0, 10)}.json`,
           buildBackupFile(allOrders, allShifts, allInventory, allExpenses)
         );
-      } catch (pdfErr) {
-        setResetError("Couldn't generate the backup files (connection issue). Nothing was deleted — check your connection and try again.");
+      } catch (jsonErr) {
+        setResetError("Couldn't save the backup file. Nothing was deleted. Try again.");
         setResetLoading(false);
         return;
+      }
+      let pdfSaved = true;
+      try {
+        await downloadFullBackupPdf(allOrders, allShifts, allInventory, allExpenses);
+      } catch (pdfErr) {
+        console.error("Backup PDF failed", pdfErr);
+        pdfSaved = false; // the .json backup above already has everything
       }
 
       const recordCount = allOrders.length + allShifts.length + allInventory.length + allExpenses.length;
@@ -4240,7 +4284,7 @@ export default function LedgerDashboard() {
       await logHistory({
         action: "reset",
         target: "All data",
-        summary: `Reset all data (${allOrders.length} orders, ${allShifts.length} shifts, ${allInventory.length} stock items, ${allExpenses.length} expenses). A backup PDF and an importable .json backup were downloaded.`,
+        summary: `Reset all data (${allOrders.length} orders, ${allShifts.length} shifts, ${allInventory.length} stock items, ${allExpenses.length} expenses). ${pdfSaved ? "A backup PDF and an importable .json backup were downloaded." : "An importable .json backup was downloaded (the PDF couldn't be made)."}`,
         payload: { orders: allOrders.length, shifts: allShifts.length, inventory: allInventory.length, expenses: allExpenses.length },
       });
       window.location.reload();

@@ -107,6 +107,9 @@ export function usageFor(product, size, qty, inventory) {
   // A product stocked under its own name (e.g. a bottled drink or pastry) is deducted 1 per sale.
   const direct = inventory.find((it) => normName(it.name) === normName(product.name));
   if (direct) add(direct, 1);
+  // A product the admin added in the Ledger has no ingredients set up yet. It can't be sold until the
+  // admin restocks an item with the product's own name in Inventory (that item is what a sale deducts).
+  else if (product.custom) missing.push({ name: product.name, unit: "pcs", qty: 0, item: null, missing: true, notSetUp: true });
   return [...use.values(), ...missing];
 }
 
@@ -125,7 +128,7 @@ export function cartUsage(cart, products, inventory) {
 // An item is blocked once the stock left after the cart is at or below its low-stock level.
 export function stockBlock(product, size, inventory, usedByCart) {
   for (const u of usageFor(product, size, 1, inventory)) {
-    if (u.missing) return { item: u.name, unit: u.unit, left: 0, missing: true };
+    if (u.missing) return { item: u.name, unit: u.unit, left: 0, missing: true, notSetUp: !!u.notSetUp };
     const left = Number(u.item.quantity) - (usedByCart[u.name] || 0);
     const low = Number(u.item.lowStockThreshold) || 0;
     if (left <= low || left < u.qty) return { item: u.name, unit: u.item.unit, left: Math.max(0, round(left)) };
