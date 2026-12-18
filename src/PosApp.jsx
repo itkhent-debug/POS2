@@ -204,7 +204,13 @@ function blockMessage(block) {
   return `Not enough stock: ${block.item} is low (${block.left} ${block.unit} left).`;
 }
 
+// "With Fries" burgers: the staff picks the size of the fries. Same price for every size.
+const FRIES_PRODUCT_IDS = [47, 48, 49, 50];
+const FRIES_SIZES = ["Small", "Medium", "Large"];
+const isFriesProduct = (p) => !p.custom && FRIES_PRODUCT_IDS.includes(p.id);
+
 function sizeListFor(p) {
+  if (isFriesProduct(p)) return FRIES_SIZES.map((label) => ({ label, price: p.price }));
   if (p.custom) return Array.isArray(p.sizes) ? p.sizes : [];
   if (TEMP_SIZE_CATEGORIES.includes(p.category) || SIZE_ONLY_CATEGORIES.includes(p.category)) {
     return SIZE_OPTIONS.map((s) => ({ label: s.label, price: p.price + s.extra }));
@@ -959,7 +965,11 @@ export default function PosApp() {
     const sizeOption = sizeListFor(product).find((s) => s.label === size);
     const price = sizeOption ? sizeOption.price : product.price;
     const id = mode === "tempSize" ? `${product.id}-${temp}-${size}` : `${product.id}-${size}`;
-    const name = mode === "tempSize" ? `${product.name} (${temp}, ${size})` : `${product.name} (${size})`;
+    const name = isFriesProduct(product)
+      ? `${product.name} (${size} fries)`
+      : mode === "tempSize"
+      ? `${product.name} (${temp}, ${size})`
+      : `${product.name} (${size})`;
     const block = stockBlock(product, size, inventory, cartUse);
     if (block) {
       showToast(blockMessage(block), "error");
@@ -1449,16 +1459,6 @@ export default function PosApp() {
                 <option value={15}>15% Promo</option>
               </select>
             </div>
-
-            {/* Order Note */}
-            <div className="flex-1 min-w-[200px]">
-              <input
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Special instruction / table number / note…"
-                className="w-full rounded-xl border border-neutral-200/80 bg-neutral-50/60 text-xs text-neutral-900 placeholder:text-neutral-400 px-3 py-1.5 outline-none focus:border-neutral-900 focus:bg-white transition-all"
-              />
-            </div>
           </div>
 
           {/* Product Grid Header */}
@@ -1564,7 +1564,7 @@ export default function PosApp() {
                       </p>
                       {hasVariants && (
                         <span className="inline-block mt-1 text-[10px] font-semibold text-neutral-500 bg-neutral-100 px-1.5 py-0.2 rounded uppercase tracking-wider">
-                          {hasTempSize ? "Sizes & Temp" : "Sizes available"}
+                          {hasTempSize ? "Sizes & Temp" : isFriesProduct(p) ? "Fries size" : "Sizes available"}
                         </span>
                       )}
                     </div>
@@ -1576,7 +1576,7 @@ export default function PosApp() {
                       <span className="font-mono-num text-sm font-bold text-neutral-900">
                         ₱{money(p.price)}
                       </span>
-                      {hasVariants && <span className="text-[10px] text-neutral-400 ml-1">{p.custom ? "from" : "base"}</span>}
+                      {hasVariants && !isFriesProduct(p) && <span className="text-[10px] text-neutral-400 ml-1">{p.custom ? "from" : "base"}</span>}
                     </div>
                     <div
                       className={`h-7 w-7 rounded-lg flex items-center justify-center transition-all ${
@@ -1775,6 +1775,22 @@ export default function PosApp() {
             </div>
           </div>
 
+          {/* Client request / note */}
+          <div className="mt-3.5 shrink-0">
+            <label htmlFor="client-note" className="text-[11px] font-bold text-neutral-500 uppercase tracking-wider block mb-1.5">
+              Client Request / Note
+            </label>
+            <textarea
+              id="client-note"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              maxLength={200}
+              rows={2}
+              placeholder="e.g. less ice, no sugar, extra sauce, table number…"
+              className="w-full resize-none rounded-xl border border-neutral-200 bg-neutral-50/50 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 px-3.5 py-2 outline-none focus:border-neutral-900 focus:bg-white transition-all"
+            />
+          </div>
+
           {/* Place Order CTA Button */}
           <button
             onClick={placeOrder}
@@ -1876,7 +1892,7 @@ export default function PosApp() {
               )}
               <div className="min-w-0 flex-1">
                 <h3 className="font-display text-base font-bold text-neutral-900 truncate">{variantModal.product.name}</h3>
-                <p className="text-xs text-neutral-400">Select drink temperature and size</p>
+                <p className="text-xs text-neutral-400">{isFriesProduct(variantModal.product) ? "Select the size of the fries" : "Select drink temperature and size"}</p>
               </div>
               <button
                 onClick={() => setVariantModal(null)}
@@ -1911,7 +1927,7 @@ export default function PosApp() {
 
             <div className="mb-5">
               <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-2 block">
-                Size
+                {isFriesProduct(variantModal.product) ? "Fries size" : "Size"}
               </label>
               <div className={`grid gap-2 ${sizeListFor(variantModal.product).length === 3 ? "grid-cols-3" : "grid-cols-2"}`}>
                 {sizeListFor(variantModal.product).map((s) => {
