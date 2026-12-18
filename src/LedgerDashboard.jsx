@@ -585,9 +585,28 @@ function OverviewTab() {
     });
   }, [orders]);
 
+  // Recent Activity starts fresh every store day (Manila). Earlier days are kept under "History".
+  const todayKey = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
+  const [showActivityHistory, setShowActivityHistory] = useState(false);
   const recentCustomers = useMemo(() => {
-    return [...orders].slice(-6).reverse();
-  }, [orders]);
+    return orders.filter((o) => o.date === todayKey).slice(-12).reverse();
+  }, [orders, todayKey]);
+  const activityHistory = useMemo(() => {
+    const byDate = new Map();
+    for (const o of orders) {
+      if (!o.date || o.date >= todayKey) continue;
+      if (!byDate.has(o.date)) byDate.set(o.date, []);
+      byDate.get(o.date).push(o);
+    }
+    return Array.from(byDate.entries())
+      .sort((x, y) => (x[0] < y[0] ? 1 : -1))
+      .map(([date, list]) => ({
+        date,
+        count: list.length,
+        total: list.reduce((sum, o) => sum + (Number(o.total) || 0), 0),
+        orders: [...list].reverse(),
+      }));
+  }, [orders, todayKey]);
 
   const topCustomers = useMemo(() => {
     const tally = new Map();
@@ -799,31 +818,67 @@ function OverviewTab() {
 
       {/* Recent Orders Cards */}
       <div className="rounded-2xl border border-neutral-200/80 bg-white p-5 shadow-subtle">
-        <h3 className="text-sm font-semibold text-neutral-900 mb-1">Recent Activity</h3>
-        <p className="text-xs text-neutral-400 mb-4">Latest transactions completed</p>
+        <div className="flex items-start justify-between gap-3 mb-4">
+          <div>
+            <h3 className="text-sm font-semibold text-neutral-900 mb-1">Recent Activity</h3>
+            <p className="text-xs text-neutral-400">Today's transactions. This starts fresh every time the store opens.</p>
+          </div>
+          <button
+            onClick={() => setShowActivityHistory((v) => !v)}
+            className="shrink-0 rounded-xl border border-neutral-200/80 bg-white text-xs font-semibold text-neutral-700 px-3 py-1.5 hover:bg-neutral-50 shadow-sm transition-all"
+          >
+            {showActivityHistory ? "Hide history" : `History${activityHistory.length ? ` (${activityHistory.length} day${activityHistory.length !== 1 ? "s" : ""})` : ""}`}
+          </button>
+        </div>
         {recentCustomers.length === 0 ? (
-          <p className="text-xs text-neutral-400 py-8 text-center">No orders recorded yet.</p>
+          <p className="text-xs text-neutral-400 py-8 text-center">No orders yet today.</p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
             {recentCustomers.map((o) => (
-              <div key={o.orderNumber + o.date + o.time} className="rounded-xl border border-neutral-200/70 bg-neutral-50/50 p-3 hover:border-neutral-300 transition-all">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="h-7 w-7 rounded-full bg-neutral-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
-                    {(o.customer || "G").charAt(0).toUpperCase()}
-                  </span>
-                  <div className="truncate">
-                    <p className="text-xs font-semibold text-neutral-900 truncate">{o.customer || "Guest"}</p>
-                    <p className="text-[10px] text-neutral-400">#{o.orderNumber}</p>
-                  </div>
-                </div>
-                <div className="flex items-baseline justify-between mt-2 pt-2 border-t border-neutral-200/60">
-                  <span className="text-[10px] text-neutral-400">{o.time}</span>
-                  <span className="font-mono-num text-xs font-bold text-neutral-900">₱{peso(o.total)}</span>
-                </div>
-              </div>
+              <ActivityCard key={o.orderNumber + o.date + o.time} o={o} />
             ))}
           </div>
         )}
+        {showActivityHistory && (
+          <div className="mt-5 pt-4 border-t border-neutral-100 space-y-4 max-h-[420px] overflow-y-auto custom-scrollbar pr-1">
+            {activityHistory.length === 0 ? (
+              <p className="text-xs text-neutral-400 py-4 text-center">No earlier activity yet.</p>
+            ) : (
+              activityHistory.map((day) => (
+                <div key={day.date}>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-2">
+                    {day.date} • {day.count} order{day.count !== 1 ? "s" : ""} • ₱{peso(day.total)}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+                    {day.orders.map((o) => (
+                      <ActivityCard key={o.orderNumber + o.date + o.time} o={o} />
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ActivityCard({ o }) {
+  return (
+    <div className="rounded-xl border border-neutral-200/70 bg-neutral-50/50 p-3 hover:border-neutral-300 transition-all">
+      <div className="flex items-center gap-2 mb-2">
+        <span className="h-7 w-7 rounded-full bg-neutral-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+          {(o.customer || "G").charAt(0).toUpperCase()}
+        </span>
+        <div className="truncate">
+          <p className="text-xs font-semibold text-neutral-900 truncate">{o.customer || "Guest"}</p>
+          <p className="text-[10px] text-neutral-400">#{o.orderNumber}</p>
+        </div>
+      </div>
+      <div className="flex items-baseline justify-between mt-2 pt-2 border-t border-neutral-200/60">
+        <span className="text-[10px] text-neutral-400">{o.time}</span>
+        <span className="font-mono-num text-xs font-bold text-neutral-900">₱{peso(o.total)}</span>
       </div>
     </div>
   );
@@ -3223,22 +3278,13 @@ function ExpensesTab({ notify }) {
   return (
     <div className="space-y-5 animate-fade-in">
       {/* P&L Summary */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-subtle">
           <div className="flex items-center gap-1.5 text-neutral-400 text-[11px] font-semibold uppercase tracking-wider mb-2">
             <TrendingUp className="h-3.5 w-3.5" /> Est. Gross Profit
           </div>
           <p className="font-mono-num text-2xl font-bold text-neutral-900">₱{peso(monthProfit)}</p>
           <p className="text-[10px] text-neutral-400 font-medium mt-1">{expMonth === "All" ? "All time, from orders" : `${monthLabel(expMonth)}, from orders`}</p>
-        </div>
-        <div className="rounded-2xl border border-neutral-200/80 bg-white p-4 shadow-subtle">
-          <div className="flex items-center gap-1.5 text-rose-500 text-[11px] font-semibold uppercase tracking-wider mb-2">
-            <ReceiptText className="h-3.5 w-3.5" /> Total Expenses
-          </div>
-          <p className="font-mono-num text-2xl font-bold text-rose-600">−₱{peso(monthScoped.total)}</p>
-          <p className="text-[10px] text-neutral-400 font-medium mt-1">
-            {monthScoped.count} expense{monthScoped.count !== 1 ? "s" : ""} logged
-          </p>
         </div>
         <div className={`rounded-2xl border p-4 shadow-subtle ${netProfit >= 0 ? "border-emerald-200/80 bg-emerald-50/40" : "border-rose-200/80 bg-rose-50/40"}`}>
           <div className={`flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider mb-2 ${netProfit >= 0 ? "text-emerald-600" : "text-rose-500"}`}>
